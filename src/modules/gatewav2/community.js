@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { reviewEligibility } from './reviewRules.js';
 import { query, createId, getPool } from '../../shared/config/db.js';
 import { sendPushToEmail } from '../../shared/services/push.service.js';
 import { httpError, userIdOf, isSuper, audit, loadEvent, requireFlag } from './access.js';
@@ -840,9 +841,12 @@ export async function upsertReview(req, eventId, body) {
     `SELECT id FROM "AttendanceStamp" WHERE "userId" = $1 AND "eventId" = $2 LIMIT 1`,
     [userId, String(eventId)],
   ).catch(() => ({ rows: [] }));
-  if (!order && !stamp.rows?.length) {
-    throw httpError(403, 'Only people with a paid ticket or a validated admission can review as an attendee');
-  }
+  const event = await loadEvent(eventId);
+  const tickets = await query(
+    `SELECT type FROM "TicketType" WHERE "eventId"::text = $1`,
+    [String(eventId)],
+  );
+  reviewEligibility(event, tickets.rows || [], Boolean(order || stamp.rows?.length));
   const rating = Number(body.rating);
   if (rating < 1 || rating > 5) throw httpError(400, 'Rating must be from 1 to 5');
   const id = createId();
@@ -874,7 +878,7 @@ export async function listReviews(eventId) {
   return {
     count,
     average,
-    moderation: 'Reviews are limited to paid or admitted attendees. Reported reviews are hidden from this list.',
+    moderation: 'Reviews are open to signed-in users for reservation-only events once the event starts; other events require a paid ticket or validated admission. Reported reviews are hidden from this list.',
     reviews: rows.map((r) => ({
       id: r.id,
       rating: r.rating,
