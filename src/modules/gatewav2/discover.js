@@ -1,3 +1,4 @@
+import { lagosDateRange, eventInterval } from './discoveryRules.js';
 import { query } from '../../shared/config/db.js';
 import { loadEvent } from './access.js';
 
@@ -35,34 +36,13 @@ function weekendRange(now = new Date()) {
   return { start, end };
 }
 
-function whenRange(when, from, to) {
-  const now = new Date();
-  const startOfDay = new Date(now);
-  startOfDay.setHours(0, 0, 0, 0);
-  const endOfDay = new Date(now);
-  endOfDay.setHours(23, 59, 59, 999);
-  if (when === 'today') return { start: startOfDay, end: endOfDay };
-  if (when === 'tonight') {
-    const start = new Date(now);
-    start.setHours(17, 0, 0, 0);
-    return { start, end: endOfDay };
-  }
-  if (when === 'weekend') return weekendRange(now);
-  if (when === 'range' && from && to) {
-    const start = new Date(from);
-    const end = new Date(to);
-    if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      end.setHours(23, 59, 59, 999);
-      return { start, end };
-    }
-  }
-  return null;
-}
+function whenRange(when,from,to) { return lagosDateRange(when,from,to); }
 
 function availabilityOf(row) {
   const status = String(row.listingStatus || 'published').toLowerCase();
   const capacity = num(row.capacity);
   const sold = num(row.sold);
+  if (row.startingPrice === null) return 'sold_out';
   if (status === 'cancelled') return 'cancelled';
   if (!row.isPublished && status !== 'cancelled') return 'unpublished';
   if (capacity > 0 && sold >= capacity) return 'sold_out';
@@ -114,6 +94,8 @@ function publicEvent(row, originLat, originLng) {
     price: num(row.startingPrice ?? row.price),
     startingPrice: num(row.startingPrice ?? row.price),
     currency: 'NGN',
+    priceBasis: 'Ticket price; final discounts and total confirmed at checkout',
+    sessionId: row.sessionId || null,
     imageUrl: imageUrls[0] || row.imageUrl || null,
     imageUrls: imageUrls.length ? imageUrls : row.imageUrl ? [row.imageUrl] : [],
     organizer: row.organizer || null,
@@ -158,7 +140,11 @@ export async function eventsByIds(ids) {
     `SELECT e.*,
         COALESCE((
           SELECT MIN(tt.price)::int FROM "TicketType" tt WHERE tt."eventId"::text = e.id::text
-        ), e.price, 0) AS "startingPrice"
+         AND (tt.sales_from IS NULL OR tt.sales_from<=now()) AND (tt.sales_until IS NULL OR tt.sales_until>now())
+         AND tt.quantity > COALESCE((SELECT SUM(ix.quantity) FROM "OrderItem" ix JOIN "Order" ox ON ox.id=ix."orderId"
+           WHERE ix."ticketTypeId"=tt.id AND (ox.status IN ('paid','completed','success') OR
+            (ox.status IN ('pending','partially_paid') AND ox.hold_expires_at>now()))),0)
+        ), NULL) AS "startingPrice"
      FROM "Event" e
      WHERE e.id::text IN (${placeholders})`,
     unique,
@@ -171,8 +157,13 @@ export async function eventsByIds(ids) {
 }
 
 export async function searchEvents(params) {
-  const page = Math.max(1, num(params.page, 1));
-  const pageSize = Math.min(PAGE_MAX, Math.max(1, num(params.pageSize, 20)));
+  const partyQuantity=Number(params.quantity||1);
+  if(!Number.isSafeInteger(partyQuantity)||partyQuantity<1||partyQuantity>100)throw Object.assign(new Error('Choose 1 to 100 tickets'),{statusCode:400});
+  if(params.when&&!['today','tonight','weekend','range','next_month'].includes(params.when))throw Object.assign(new Error('Invalid date filter'),{statusCode:400});
+  if(params.afterTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(params.afterTime)))throw Object.assign(new Error('Invalid time filter'),{statusCode:400});
+  if(params.maxPrice!=null&&params.maxPrice!==''&&(!Number.isFinite(Number(params.maxPrice))||Number(params.maxPrice)<0))throw Object.assign(new Error('Invalid budget'),{statusCode:400});
+  const page = Math.max(1, Math.trunc(num(params.page, 1)));
+  const pageSize = Math.min(PAGE_MAX, Math.max(1, Math.trunc(num(params.pageSize, 20))));
   const idFilter = params.ids
     ? new Set(String(params.ids).split(',').map((id) => id.trim()).filter(Boolean))
     : null;
@@ -180,10 +171,14 @@ export async function searchEvents(params) {
   const pastOnly = params.past === 'true' || params.past === true;
   const result = await query(
     `SELECT
-       e.*,
+       e.*,e.date::text AS date,e."endDate"::text AS "endDate",
        COALESCE((
          SELECT MIN(tt.price)::int FROM "TicketType" tt WHERE tt."eventId"::text = e.id::text
-       ), e.price, 0) AS "startingPrice",
+         AND (tt.sales_from IS NULL OR tt.sales_from<=now()) AND (tt.sales_until IS NULL OR tt.sales_until>now())
+         AND tt.quantity >= ${partyQuantity} + COALESCE((SELECT SUM(ix.quantity) FROM "OrderItem" ix JOIN "Order" ox ON ox.id=ix."orderId"
+           WHERE ix."ticketTypeId"=tt.id AND (ox.status IN ('paid','completed','success') OR
+            (ox.status IN ('pending','partially_paid') AND ox.hold_expires_at>now()))),0)
+       ), NULL) AS "startingPrice",
        COALESCE((
          SELECT SUM(tt.quantity)::int FROM "TicketType" tt WHERE tt."eventId"::text = e.id::text
        ), 0) AS capacity,
@@ -195,8 +190,9 @@ export async function searchEvents(params) {
            AND LOWER(COALESCE(o.status, '')) IN ('paid', 'completed', 'success')
        ), 0) AS sold
      FROM "Event" e
-     WHERE (COALESCE(e."isPublished", TRUE) = TRUE
-        OR LOWER(COALESCE(e."listingStatus", '')) = 'cancelled')
+     WHERE e."isPublished" = TRUE
+       AND LOWER(COALESCE(e."listingStatus", 'published')) NOT IN ('cancelled','draft','unpublished')
+       AND COALESCE(to_jsonb(e)->>'visibility','public') NOT IN ('private','invite_only','circle')
        ${idList ? 'AND e.id::text = ANY($1::text[])' : ''}
      ORDER BY
        CASE
@@ -205,9 +201,9 @@ export async function searchEvents(params) {
          ELSE ${pastOnly ? 0 : 1}
        END ASC,
        e."date" ${pastOnly ? 'DESC' : 'ASC'} NULLS LAST
-     LIMIT 400`,
+     `,
     idList ? [idList] : [],
-  ).catch(() => ({ rows: [] }));
+  );
 
   const verified = params.verified === 'true' || params.verified === true ? await verifiedCreatorIds() : null;
   const range = whenRange(params.when, params.from, params.to);
@@ -220,14 +216,25 @@ export async function searchEvents(params) {
   const radius = params.radiusKm != null && params.radiusKm !== '' ? num(params.radiusKm, NaN) : null;
   const hasOrigin = Number.isFinite(originLat) && Number.isFinite(originLng);
 
+  const sessions = (await query(`SELECT * FROM "EventSession" WHERE status <> 'cancelled' ORDER BY "startsAt",id`)).rows;
+  const byEvent = new Map();
+  for(const session of sessions) {const key=String(session.eventId);if(!byEvent.has(key))byEvent.set(key,[]);byEvent.get(key).push(session);}
   let rows = result.rows || [];
+  rows = rows.map(row=>{
+    if(!row.isRecurring)return row;
+    const occurrence=(byEvent.get(String(row.id))||[]).find(s=>{
+      const start=new Date(s.startsAt);const end=new Date(s.endsAt||s.startsAt);
+      return range ? (params.dateMode==='overlap'?end>range.start&&start<range.end:start>=range.start&&start<range.end) : end>new Date();
+    });
+    return occurrence?{...row,date:occurrence.startsAt,endDate:occurrence.endsAt,sessionId:occurrence.id}:null;
+  }).filter(Boolean);
   rows = rows.filter((row) => {
     if (idFilter && !idFilter.has(String(row.id))) return false;
     if (pastOnly) {
       if (!eventHasEnded(row)) return false;
-    } else if (params.includePast !== 'true' && !range && eventHasEnded(row)) return false;
+    } else if (params.includePast !== 'true' && eventInterval(row).end < new Date()) return false;
     const listing = String(row.listingStatus || 'published').toLowerCase();
-    if (listing === 'draft') return false;
+    if (['draft','cancelled','unpublished'].includes(listing)) return false;
     if (params.includeCancelled !== 'true' && listing === 'cancelled' && params.when) {
       /* cancelled still listed unless a caller asks to hide them */
     }
@@ -242,11 +249,21 @@ export async function searchEvents(params) {
       const blob = `${row.title || ''} ${row.location || ''} ${row.organizer || ''} ${row.category || ''}`.toLowerCase();
       if (!blob.includes(q)) return false;
     }
+    if ((params.free === 'true' || maxPrice != null) && row.startingPrice == null) return false;
     if (params.free === 'true') {
       const price = num(row.startingPrice ?? row.price);
       if (price > 0) return false;
     }
-    if (maxPrice != null && Number.isFinite(maxPrice) && num(row.startingPrice ?? row.price) > maxPrice) return false;
+    if (maxPrice != null) {
+      if(!Number.isFinite(maxPrice)||maxPrice<0)throw new Error('Invalid ticket budget');
+      const quantity=params.budgetBasis==='party'?Number(params.quantity||1):1;
+      if(!Number.isInteger(quantity)||quantity<1||quantity>100)throw new Error('Invalid party size');
+      const price=num(row.startingPrice ?? row.price)*quantity;
+      if(params.priceComparison==='lt'?price>=maxPrice:price>maxPrice)return false;
+    }
+    if(params.venue && !String(row.venue||'').toLowerCase().includes(String(params.venue).toLowerCase()))return false;
+    if(params.organizer && !String(row.organizer||'').toLowerCase().includes(String(params.organizer).toLowerCase()))return false;
+    if(params.afterTime && (!eventInterval(row).localTime || eventInterval(row).localTime<=String(params.afterTime)))return false;
     if (params.recurring === 'true' && !row.isRecurring) return false;
     if (params.format && String(row.format || row.eventType || '').toLowerCase() !== String(params.format).toLowerCase()) {
       return false;
@@ -254,8 +271,8 @@ export async function searchEvents(params) {
     if (params.accessibility === 'true' && !String(row.accessibility || '').trim()) return false;
     if (verified && !verified.has(String(row.createdBy))) return false;
     if (range && row.date) {
-      const when = new Date(row.date);
-      if (Number.isNaN(when.getTime()) || when < range.start || when > range.end) return false;
+      const {start:when,end}=eventInterval(row);
+      if (Number.isNaN(when.getTime()) || (params.dateMode==='overlap' ? end<=range.start||when>=range.end : when<range.start||when>=range.end)) return false;
     }
     if (hasOrigin && Number.isFinite(radius)) {
       if (row.latitude == null || row.longitude == null) {
@@ -273,7 +290,7 @@ export async function searchEvents(params) {
     const bv = availabilityOf(b) === 'cancelled' ? 1 : 0;
     if (av !== bv) return av - bv;
     const diff = new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime();
-    return pastOnly ? -diff : diff;
+    return (pastOnly ? -diff : diff) || String(a.id).localeCompare(String(b.id));
   });
 
   const total = rows.length;
@@ -351,10 +368,10 @@ export async function listCollections() {
 
 export async function publicEventDetail(eventId) {
   const event = await loadEvent(eventId);
-  if (!event || (event.isPublished === false && String(event.listingStatus) !== 'cancelled')) return null;
-  const searched = await searchEvents({ page: 1, pageSize: 30, q: '', includeCancelled: 'true' });
-  const card = searched.events.find((e) => e.id === String(event.id));
-  const base = card || publicEvent({ ...event, capacity: 0, sold: 0, startingPrice: event.price }, null, null);
+  if (!event || event.isPublished !== true || ['cancelled','draft','unpublished'].includes(String(event.listingStatus)) || ['private','invite_only','circle'].includes(event.visibility)) return null;
+  const searched = await searchEvents({page:1,pageSize:1,ids:String(event.id)});
+  const base = searched.events[0];
+  if(!base)return null;
   return {
     ...base,
     description: event.description || '',

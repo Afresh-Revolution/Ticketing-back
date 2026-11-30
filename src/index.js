@@ -1,3 +1,6 @@
+import growthOperations from './modules/gatewav2/growthOperations.js';
+import whatsappAdmin from './modules/gatewav2/whatsappAdmin.js';
+import { verifyWebhook, receiveWebhook, startWhatsAppWorker, publicConfig } from './modules/gatewav2/whatsapp.js';
 import "dotenv/config";
 
 // Optional: allow outbound HTTPS with self-signed/invalid certs (e.g. corporate proxy, Resend).
@@ -25,7 +28,8 @@ import * as authController from "./modules/auth/auth.controller.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import landingRoutes from "./modules/landing/landing.routes.js";
 import ordersRoutes from "./modules/orders/orders.routes.js";
-import { paystackWebhook } from "./modules/orders/orders.controller.js";
+import { webhook as paystackWebhook } from "./modules/orders/payments.js";
+import { startPaymentWorker } from "./modules/orders/paymentWorker.js";
 import eventsRoutes from "./modules/events/events.routes.js";
 import userRoutes from "./modules/user/user.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
@@ -43,6 +47,9 @@ app.post(
   paystackWebhook
 );
 
+app.get('/api/whatsapp/webhook',verifyWebhook);
+app.post('/api/whatsapp/webhook',express.raw({type:'application/json',limit:'256kb'}),receiveWebhook);
+app.get('/api/whatsapp/config',publicConfig);
 app.use(express.json({ limit: "100kb" }));
 
 const authRateLimit = createRateLimit({
@@ -73,7 +80,9 @@ app.use("/api/merch-save-requests", saveRequestRouter);
 app.use("/api/events", eventsRoutes);
 app.use("/api/user", userRoutes);
 app.use("/api/admin", adminRateLimit, adminRoutes);
+app.use("/api/whatsapp/admin",adminRateLimit,whatsappAdmin);
 app.use("/api/gatewav2", gatewav2Routes);
+app.use("/api/growth",adminRateLimit,growthOperations);
 
 app.get("/health", (req, res) => {
   res.json({ ok: true });
@@ -98,6 +107,7 @@ ensureUserSequence()
   .then(() => ensurePushTokenSchema())
   .then(() => ensureGatewav2Schema())
   .then(() => {
+    if(process.env.GATEWAV_DISABLE_WORKERS!=='1'){startPaymentWorker();startWhatsAppWorker();}
     app.listen(port, () => {
       console.log(`Ticketing-back listening on port ${port}`);
     });

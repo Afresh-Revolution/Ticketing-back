@@ -1,3 +1,4 @@
+import { verifyAdmission } from '../orders/admissions.js';
 import { Router } from 'express';
 import multer from 'multer';
 import * as adminController from './admin.controller.js';
@@ -52,7 +53,7 @@ router.delete('/top_users/:id', requireAuth, adminController.deleteTopUser);
 router.get('/password-change-status', requireAuth, adminController.getPasswordChangeStatus);
 router.post('/verify-password', requireAuth, adminController.verifyPassword);
 router.post('/change-password', requireAuth, adminController.changePassword);
-router.post('/verify-ticket', requireAuth, adminController.verifyTicket);
+router.post('/verify-ticket', requireAuth, verifyAdmission);
 router.use(adminMerchRouter);
 
 // Landing videos (superadmin only)

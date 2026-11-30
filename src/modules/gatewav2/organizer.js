@@ -1,3 +1,5 @@
+import jwt from 'jsonwebtoken';
+import { config } from '../../shared/config/env.js';
 import crypto from 'node:crypto';
 import { query, createId, getPool } from '../../shared/config/db.js';
 import { sendPushToEmail } from '../../shared/services/push.service.js';
@@ -373,7 +375,7 @@ export async function removePromoter(req, campaignId, memberId) {
 
 export async function recordClick(shareCode, anonId) {
   const member = await query(
-    `SELECT m."shareCode" FROM "PromoterMember" m
+    `SELECT m."shareCode",c."eventId" FROM "PromoterMember" m
      JOIN "PromoterCampaign" c ON c.id = m."campaignId"
      WHERE m."shareCode" = $1 AND m.status = 'active' AND c.status = 'active'`,
     [shareCode],
@@ -384,12 +386,23 @@ export async function recordClick(shareCode, anonId) {
     shareCode,
     anonId ? String(anonId).slice(0, 64) : null,
   ]);
-  return { ok: true };
+  const attributionToken=jwt.sign({shareCode,eventId:String(member.rows[0].eventId),policy:'last-eligible-nondirect-v1',acquiredAt:new Date().toISOString()},config.jwtSecret,{expiresIn:'7d',audience:'gatewav-attribution'});
+  return { ok: true, attributionToken };
 }
 
 export async function rememberCheckout(orderId, body) {
   if (!orderId) return;
-  const shareCode = body?.promoterShareCode ? String(body.promoterShareCode).slice(0, 64) : null;
+  let shareCode=null,context=null;
+  try{context=jwt.verify(String(body?.attributionToken||body?.promoterShareCode||''),config.jwtSecret,{audience:'gatewav-attribution'});}
+  catch{/* Missing/expired attribution remains unknown, never invented from editable text. */}
+  const order=(await query('SELECT "eventId","userId",email FROM "Order" WHERE id=$1',[String(orderId)])).rows[0];
+  if(context?.source==='sponsored'&&String(context.eventId)===String(order?.eventId)){
+    await query(`INSERT INTO campaign_order_attribution(order_id,campaign_id,acquired_at) SELECT $1,id,$3 FROM managed_campaigns WHERE id=$2 AND status='active' AND starts_at<=now() AND ends_at>now() ON CONFLICT DO NOTHING`,[String(orderId),context.campaignId,context.acquiredAt]);
+  }
+  if(context?.shareCode&&String(context.eventId)===String(order?.eventId)){
+    const member=(await query(`SELECT "userId",email FROM "PromoterMember" WHERE "shareCode"=$1 AND status='active'`,[context.shareCode])).rows[0];
+    if(member&&!(order.userId!=null&&String(member.userId)===String(order.userId))&&String(member.email||'').toLowerCase()!==String(order.email||'').toLowerCase())shareCode=context.shareCode;
+  }
   const sessionId = body?.sessionId ? String(body.sessionId) : null;
   if (!shareCode && !sessionId) return;
   await query(
@@ -406,14 +419,12 @@ export async function rememberCheckout(orderId, body) {
       sessionId,
     ]).catch(() => null);
   }
-  if (shareCode) await recordClick(shareCode, null);
+  if(shareCode)await query(`UPDATE "CheckoutAttribution" SET policy_version=$2,acquired_at=$3,acquisition_source='promoter',checkout_channel=$4 WHERE "orderId"=$1`,[String(orderId),context.policy,context.acquiredAt,['web','mobile','whatsapp'].includes(body?.checkoutChannel)?body.checkoutChannel:'unknown']);
 }
 
 export async function settlePromoterForOrder(order) {
   if (!order?.id) return;
-  const attr = await query(`SELECT "shareCode" FROM "CheckoutAttribution" WHERE "orderId" = $1`, [String(order.id)]).catch(
-    () => ({ rows: [] }),
-  );
+  const attr = await query(`SELECT "shareCode" FROM "CheckoutAttribution" WHERE "orderId" = $1`, [String(order.id)]);
   const shareCode = attr.rows?.[0]?.shareCode;
   if (!shareCode) return;
   const paid = String(order.status || '').toLowerCase();
@@ -428,14 +439,9 @@ export async function settlePromoterForOrder(order) {
   const campaign = member.rows?.[0];
   if (!campaign) return;
   if (String(campaign.eventId) !== String(order.eventId)) return;
-  const windowDays = Number(campaign.windowDays) || 14;
-  const click = await query(
-    `SELECT "createdAt" FROM "PromoterClick"
-     WHERE "shareCode" = $1 AND "createdAt" > NOW() - ($2 || ' days')::interval
-     ORDER BY "createdAt" DESC LIMIT 1`,
-    [shareCode, String(windowDays)],
-  );
-  if (!click.rows?.length) return;
+  const windowDays = Number(campaign.windowDays) || 7;
+  const attributed=(await query(`SELECT 1 FROM "CheckoutAttribution" WHERE "orderId"=$1 AND policy_version='last-eligible-nondirect-v1' AND acquired_at IS NOT NULL AND "createdAt"<=acquired_at+($2*interval '1 day')`,[String(order.id),Math.min(7,windowDays)])).rows[0];
+  if(!attributed)return;
   const gross = Math.max(0, Math.round(Number(order.totalAmount) || 0));
   let commission = 0;
   if (campaign.commissionType === 'fixed') commission = Math.min(gross, Number(campaign.commissionValue) || 0);
@@ -443,7 +449,7 @@ export async function settlePromoterForOrder(order) {
   const tickets = await query(
     `SELECT COALESCE(SUM(quantity), 0)::int AS count FROM "OrderItem" WHERE "orderId"::text = $1`,
     [String(order.id)],
-  ).catch(() => ({ rows: [{ count: 1 }] }));
+  );
   await query(
     `INSERT INTO "PromoterConversion"
       (id, "campaignId", "shareCode", "orderId", "grossAmount", "commissionAmount", "ticketCount", status)
@@ -451,6 +457,7 @@ export async function settlePromoterForOrder(order) {
      ON CONFLICT ("orderId") DO NOTHING`,
     [createId(), campaign.id, shareCode, String(order.id), gross, commission, Number(tickets.rows?.[0]?.count) || 1],
   );
+  await query(`INSERT INTO commission_ledger(id,order_id,kind,amount_minor,reason) VALUES($1,$2,'earned',$3,'Verified order payment') ON CONFLICT DO NOTHING`,[createId(),String(order.id),Math.round(commission*100)]);
 }
 
 export async function promoterDashboard(req) {

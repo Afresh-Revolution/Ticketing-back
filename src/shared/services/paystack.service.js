@@ -19,6 +19,7 @@ function authHeaders() {
 
 async function paystackRequest(path, options = {}) {
   const response = await fetch(`${PAYSTACK_BASE}${path}`, {
+    signal: AbortSignal.timeout(20000),
     ...options,
     headers: { ...authHeaders(), ...(options.headers || {}) },
   });

@@ -57,7 +57,7 @@ export const userPageModel = {
       `UPDATE "Order"
        SET "userId" = $1, "updatedAt" = NOW()
        WHERE "userId" IS NULL
-         AND LOWER(TRIM(email)) = $2`,
+         AND LOWER(TRIM(email)) = $2 AND EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true)`,
       [userId, normalizedEmail]
     );
   },
@@ -78,7 +78,7 @@ export const userPageModel = {
        WHERE o.status = 'paid'
          AND (
            o."userId" = $1
-           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2)
+           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2 AND EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true))
          )
        ORDER BY o."createdAt" DESC`,
       [userId, normalizedEmail]

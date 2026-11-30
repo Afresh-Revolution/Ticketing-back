@@ -10,15 +10,6 @@ export async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'Authentication required' });
   }
 
-  if (token.startsWith('superadmin-token-')) {
-    req.user = {
-      id: 0,
-      email: config.superAdminEmail,
-      name: 'Super Admin',
-      role: 'superadmin'
-    };
-    return next();
-  }
 
   try {
     const decoded = jwt.verify(token, config.jwtSecret);

@@ -1,3 +1,4 @@
+import { query } from '../config/db.js';
 import { renderTicketEmail } from './ticketTemplate.js';
 import { Resend } from "resend";
 import QRCode from "qrcode";
@@ -31,7 +32,7 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-export async function sendEmail({ to, subject, text, html, attachments }) {
+export async function sendEmail({ to, subject, text, html, attachments, deliveryJob }) {
   const { resend } = config;
   if (!resend.apiKey) {
     console.log("[email] (Resend not configured) Would send:", {
@@ -43,23 +44,32 @@ export async function sendEmail({ to, subject, text, html, attachments }) {
   }
 
   try {
-    const sendPromise = getResend().emails.send({
+    let payload = {
       from: resend.from,
       to: Array.isArray(to) ? to : [to],
       subject,
       ...(attachments?.length ? { attachments } : {}),
       html: html || text || "",
       text: text || (html ? html.replace(/<[^>]+>/g, "") : ""),
-    });
-
-    const result = await withTimeout(sendPromise, EMAIL_TIMEOUT_MS);
+    };
+    let result;
+    if(deliveryJob){
+      // Freeze the provider payload across retries, even if event details change.
+      const saved=(await query(`UPDATE ticket_delivery_jobs SET delivery_payload=COALESCE(delivery_payload,$2::jsonb) WHERE order_id=$1 AND delivery_generation=$3 RETURNING delivery_payload`,[deliveryJob.order_id,JSON.stringify(payload),deliveryJob.delivery_generation])).rows[0];
+      if(!saved)throw new Error('Delivery generation changed; retry the current job');
+      payload=saved.delivery_payload;
+      const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${resend.apiKey}`,'Content-Type':'application/json','Idempotency-Key':`ticket/${deliveryJob.order_id}/${deliveryJob.delivery_generation}`},body:JSON.stringify(payload),signal:AbortSignal.timeout(EMAIL_TIMEOUT_MS)});
+      const data=await response.json();
+      result=response.ok?{data}:{error:data};
+    }else result=await withTimeout(getResend().emails.send(payload),EMAIL_TIMEOUT_MS);
 
     if (result.error) {
       console.error("[email] Resend error:", result.error);
       throw new Error(result.error.message || "Email send failed");
     }
 
-    return { ok: true, messageId: result.data?.id };
+    if(!result.data?.id)throw new Error('Email provider did not acknowledge a message ID');
+    return { ok: true, messageId: result.data.id };
   } catch (err) {
     console.error("[email] Send failed:", err.message);
     throw err;
@@ -315,11 +325,24 @@ export async function sendTicketEmail(ctx) {
     // Resend v3 passes API attachment keys through without camel-case mapping.
     content_id: 'gatewav-entry',
   }] : [];
-  const { subject, html, text } = renderTicketEmail(ctx, {
+  const { subject, html: baseHtml, text } = renderTicketEmail(ctx, {
     frontendBaseUrl: config.frontendBaseUrl,
     qrSrc: qrDataUrl ? 'cid:gatewav-entry' : '',
   });
-  return sendEmail({ to: ctx.to, subject, html, text, attachments });
+  let html=baseHtml;
+  let admissionHtml='';
+  if(hasInPerson)for(const [i,token] of (ctx.admissionTokens||[]).entries()){
+    const qr=await QRCode.toDataURL(token,{margin:4,width:240});
+    const cid=`gatewav-admission-${i+1}`;
+    attachments.push({filename:`admission-${i+1}.png`,content:qr.split(',')[1],content_type:'image/png',content_id:cid});
+    admissionHtml+=`<div style="padding:16px;text-align:center;background:white;color:#111"><p>Admission ${i+1} · present this code once</p><img width="240" height="240" alt="Admission QR" src="cid:${cid}"/><p>${escapeHtml(token)}</p></div>`;
+  }
+  if(admissionHtml)html=html.includes('</body>')?html.replace('</body>',admissionHtml+'</body>'):html+admissionHtml;
+  let downloadable=html;
+  for(const attachment of attachments)downloadable=downloadable.replaceAll(`cid:${attachment.content_id}`,`data:${attachment.content_type};base64,${attachment.content}`);
+  attachments.push({filename:'gatewav-ticket.html',content:Buffer.from(downloadable).toString('base64'),content_type:'text/html'});
+  if(!config.resend.apiKey)throw new Error('Ticket delivery is waiting for email provider configuration');
+  return sendEmail({ to: ctx.to, subject, html, text, attachments, deliveryJob:ctx.deliveryJob });
 }
 
 function naira(amount) {

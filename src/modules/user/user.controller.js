@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { getPool } from '../../shared/config/db.js';
+import { getPool, query } from '../../shared/config/db.js';
 import { userPageModel } from './userPage/userPage.model.js';
 
 /** GET /api/user/orders - paid tickets for the signed-in user (by account id or purchase email) */
@@ -90,6 +90,8 @@ export async function deleteMyOrder(req, res) {
 
     await userPageModel.linkGuestOrdersToUser(userId, userEmail);
 
+    const financial = await query('SELECT 1 FROM payment_attempts WHERE order_id=$1 LIMIT 1',[orderId]);
+    if(financial.rows.length)return res.status(409).json({error:'Orders with payment history must be retained. Contact support for refund or cancellation.'});
     const pool = getPool();
     const client = await pool.connect();
     try {

@@ -1,5 +1,7 @@
+import { prepareOrder, confirmOrder, lockEvent, assertCapacity } from './payments.js';
+import { validSignature } from './paymentRules.js';
 import crypto from 'crypto';
-import { query, createId } from '../../shared/config/db.js';
+import { query, createId, transaction } from '../../shared/config/db.js';
 import { config, getManualPaymentDetails } from '../../shared/config/env.js';
 import { sendEmail, sendTicketEmail } from '../../shared/services/email.service.js';
 import {
@@ -115,7 +117,7 @@ async function calculateOrderItems(eventId, items) {
   const requestedByTicketId = new Map();
   for (const item of items) {
     const quantity = Number(item?.quantity);
-    if (!Number.isInteger(quantity) || quantity < 1) {
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
       throw Object.assign(new Error('Each ticket quantity must be a positive whole number'), { statusCode: 400 });
     }
     const ticketTypeId = await resolveOrderItemTicketTypeId(eventId, item);
@@ -128,9 +130,10 @@ async function calculateOrderItems(eventId, items) {
     );
   }
 
+  if([...requestedByTicketId.values()].reduce((sum,n)=>sum+n,0)>100)throw Object.assign(new Error('Maximum 100 tickets per order'),{statusCode:400});
   const ticketTypeIds = [...requestedByTicketId.keys()];
   const { rows: ticketRows } = await query(
-    `SELECT tt."id", tt."name", tt."price", tt."quantity",
+    `SELECT tt."id", tt."name", tt."price", tt."quantity",tt.sales_from,tt.sales_until,
             COALESCE(sold."sold", 0)::int AS "sold"
      FROM "TicketType" tt
      LEFT JOIN (
@@ -169,6 +172,7 @@ async function calculateOrderItems(eventId, items) {
   let originalAmount = 0;
   let quantityDiscountAmount = 0;
   const pricedItems = ticketRows.map((ticket) => {
+    if((ticket.sales_from&&new Date(ticket.sales_from)>new Date())||(ticket.sales_until&&new Date(ticket.sales_until)<=new Date()))throw Object.assign(new Error('This ticket tier is not currently on sale'),{statusCode:409});
     const ticketTypeId = String(ticket.id);
     const quantity = requestedByTicketId.get(ticketTypeId);
     const available = Math.max(0, Number(ticket.quantity) - Number(ticket.sold));
@@ -256,48 +260,7 @@ async function getOrderByReference(reference) {
  * Idempotent if already paid (ensures ticket code; does not re-email).
  */
 async function fulfillPaidOrder(order, reference) {
-  if (!order?.id) return null;
-  const ref = String(reference || order.reference || '').trim();
-  const alreadyPaid = String(order.status || '').toLowerCase() === 'paid';
-
-  if (!alreadyPaid) {
-    await query(
-      'UPDATE "Order" SET "status" = \'paid\', "reference" = $1, "updatedAt" = NOW() WHERE "id" = $2',
-      [ref || order.reference || null, order.id]
-    ).catch((e) => {
-      if (e.code === '42P01') return { rowCount: 0 };
-      throw e;
-    });
-
-    await query(
-      `UPDATE "Coupon"
-       SET "usedCount" = "usedCount" + 1, "updatedAt" = NOW()
-       WHERE id IN (
-         SELECT "couponId" FROM "Order" WHERE id = $1 AND "couponId" IS NOT NULL
-       )`,
-      [order.id]
-    ).catch((e) => {
-      if (e?.code === '42P01') return null;
-      throw e;
-    });
-
-    await sendOrderTicket({
-      ...order,
-      status: 'paid',
-      reference: ref || order.reference || null,
-    });
-  } else if (!order.ticketCode) {
-    await ensureOrderTicketCode(order.id, order.ticketCode);
-  }
-
-  const fresh = await getOrderById(order.id);
-  if (fresh && String(fresh.status || '').toLowerCase() === 'paid') {
-    const { settlePromoterForOrder } = await import('../gatewav2/organizer.js');
-    await settlePromoterForOrder(fresh).catch((err) => {
-      console.error('[orders] promoter', err?.message || err);
-    });
-  }
-  return fresh;
+  return transaction(() => confirmOrder(order.id, reference));
 }
 
 /** Reject ticket purchases after the event's last day (endDate/recurrenceUntil, else date). */
@@ -344,7 +307,7 @@ async function ensureOrderTicketCode(orderId, currentTicketCode) {
     try {
       const updated = await query(
         `UPDATE "Order"
-         SET "ticketCode" = $1, "updatedAt" = NOW()
+         SET "ticketCode" = COALESCE("ticketCode", $1), "updatedAt" = NOW()
          WHERE id::text = $2
          RETURNING "ticketCode"`,
         [ticketCode, String(orderId)]
@@ -361,24 +324,25 @@ async function ensureOrderTicketCode(orderId, currentTicketCode) {
   throw new Error('Failed to generate a unique ticket code');
 }
 
-async function sendOrderTicket(order) {
-  if (!order?.email) return;
+export async function sendOrderTicket(order,deliveryJob=null) {
+  if (!order?.email) throw new Error('Confirmed buyer email is missing');
   const ticketCode = await ensureOrderTicketCode(order.id, order.ticketCode);
   const [eventRow, ticketItems] = await Promise.all([
     loadEventForTicketEmail(order.eventId),
     loadOrderTicketItems(order.id),
   ]);
+  const admissions=(await query(`SELECT a.token FROM admission_entitlements a JOIN "TicketType" tt ON tt.id=a.ticket_type_id WHERE a.order_id=$1 AND COALESCE(tt."deliveryMode",'in_person')<>'online' ORDER BY a.ticket_type_id,a.ordinal`,[order.id])).rows;
   try {
     await sendTicketEmail(
-      buildTicketEmailPayload({
+      { ...buildTicketEmailPayload({
         order: { ...order, ticketTypes: ticketItems.map((i) => i.name) },
         ticketCode,
         eventRow,
         ticketItems,
-      })
+      }), admissionTokens: admissions.map(a=>a.token), deliveryJob }
     );
   } catch (emailErr) {
-    console.error('[orders] Ticket email failed:', emailErr?.message || emailErr);
+    throw emailErr;
   }
 }
 
@@ -410,6 +374,10 @@ export async function createOrder(req, res) {
       return res.status(400).json({ error: 'eventId and items required' });
     }
 
+    if (typeof fullName !== 'string' || !fullName.trim() || fullName.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail || '') || items.length > 30) {
+      return res.status(400).json({error:'Provide a valid name, email and ticket selection'});
+    }
+    await lockEvent(eventId);
     await assertEventOnSale(eventId);
     const { assertPurchasable, rememberCheckout } = await import('../gatewav2/organizer.js');
     await assertPurchasable(eventId, req.body?.sessionId);
@@ -426,8 +394,8 @@ export async function createOrder(req, res) {
     const totalDiscountAmount =
       itemPricing.quantityDiscountAmount + couponPricing.discountAmount;
 
-    const isFreeOrder = Number(couponPricing.finalAmount) < 1;
-    const orderStatus = isFreeOrder ? 'paid' : 'pending';
+    const isFreeOrder = Number(couponPricing.finalAmount) === 0;
+    const orderStatus = 'pending';
     const orderId = createId();
     const ref = isFreeOrder
       ? `free_${Date.now()}`
@@ -478,29 +446,16 @@ export async function createOrder(req, res) {
       console.error('[orders] attribution', err?.message || err);
     });
 
+    const orderAccessToken = await prepareOrder(row.id, req.body);
+    await assertCapacity({id:row.id});
     if (isFreeOrder) {
-      if (coupon?.id) {
-        await query(
-          `UPDATE "Coupon"
-           SET "usedCount" = "usedCount" + 1, "updatedAt" = NOW()
-           WHERE id = $1`,
-          [coupon.id]
-        ).catch((e) => {
-          if (e?.code === '42P01') return null;
-          throw e;
-        });
-      }
-      await sendOrderTicket({
-        id: row.id,
-        eventId,
-        email: buyerEmail,
-        fullName: (fullName || '').trim() || null,
-        ticketCode: null,
-      });
+      await confirmOrder(row.id, ref);
+      row.status = 'paid';
     }
 
     return res.status(201).json({
       id: row.id,
+      orderAccessToken,
       reference: row.reference,
       status: row.status,
       totalAmount: row.totalAmount,
@@ -700,7 +655,8 @@ export async function verifyOrder(req, res) {
       });
     }
 
-    const isMockReference = String(reference).startsWith('ord_') && process.env.PAYSTACK_MOCK_INIT === '1';
+    if (reference !== order.reference) return res.status(409).json({error:'Payment reference does not belong to this order'});
+    const isMockReference = false;
     if (!isMockReference) {
       if (!config.paystackSecretKey) {
         return res.status(500).json({ error: 'PAYSTACK_SECRET_KEY is not configured' });
@@ -714,7 +670,7 @@ export async function verifyOrder(req, res) {
       }
       const paidAmountKobo = Number(paystackData?.amount || 0);
       const expectedAmountKobo = Math.round((Number(order.totalAmount) || 0) * 100);
-      if (paidAmountKobo !== expectedAmountKobo) {
+      if (paidAmountKobo !== expectedAmountKobo || paystackData.currency !== 'NGN' || paystackData.reference !== reference || paystackData.domain !== (config.paystackSecretKey.startsWith('sk_live_') ? 'live' : 'test')) {
         return res.status(400).json({ error: 'Payment amount does not match order amount' });
       }
     }
@@ -741,6 +697,7 @@ export async function paystackWebhook(req, res) {
       ? req.body
       : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
 
+    if (!validSignature(rawBody,signature,secret)) return res.status(401).json({error:"Invalid Paystack signature"});
     if (secret) {
       const hash = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
       if (!signature || hash !== signature) {
@@ -771,6 +728,8 @@ export async function paystackWebhook(req, res) {
       return res.json({ received: true, orderFound: false });
     }
 
+    if (!reference || order.reference !== reference) return res.status(409).json({error:'Reference mismatch'});
+    if (data.currency !== 'NGN' || data.domain !== (secret.startsWith('sk_live_') ? 'live' : 'test')) return res.status(409).json({error:'Currency or environment mismatch'});
     if (reference) {
       const receipt = await query(
         `INSERT INTO "WebhookReceipt" (id, provider, reference, event)
@@ -787,7 +746,7 @@ export async function paystackWebhook(req, res) {
     if (String(data.status || '').toLowerCase() === 'success') {
       const paidAmountKobo = Number(data.amount || 0);
       const expectedAmountKobo = Math.round((Number(order.totalAmount) || 0) * 100);
-      if (paidAmountKobo && expectedAmountKobo && paidAmountKobo !== expectedAmountKobo) {
+      if (!Number.isSafeInteger(paidAmountKobo) || paidAmountKobo !== expectedAmountKobo) {
         console.warn('[paystackWebhook] Amount mismatch', {
           orderId: order.id,
           paidAmountKobo,

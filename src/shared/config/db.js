@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+const transactionContext = new AsyncLocalStorage();
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { config } from './env.js';
@@ -30,6 +32,8 @@ const pool = config.databaseUrl ? new Pool(poolConfig) : null;
  * @returns {Promise<pg.QueryResult>}
  */
 export async function query(text, params = []) {
+  const active = transactionContext.getStore();
+  if (active) return active.query(text, params);
   if (!pool) throw new Error('DATABASE_URL is not set');
   const client = await pool.connect();
   try {
@@ -447,3 +451,18 @@ export async function disconnectDb() {
 }
 
 export { pool };
+
+export async function transaction(work) {
+  if (transactionContext.getStore()) return work();
+  if (!pool) throw new Error('DATABASE_URL is not set');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await transactionContext.run(client, work);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}

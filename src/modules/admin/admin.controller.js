@@ -1185,6 +1185,8 @@ export async function updateSaleStatus(req, res) {
       });
     }
 
+    const managed = await query('SELECT access_token_hash FROM "Order" WHERE id::text=$1',[orderId]);
+    if (managed.rows[0]?.access_token_hash) return res.status(409).json({error:'Use the finance manual-payment review queue; payment status cannot be toggled for this order.'});
     const previousStatus = String(sale.status || '').toLowerCase();
     const updateResult = await query(
       `UPDATE "Order" SET "status" = $1, "updatedAt" = NOW() WHERE id::text = $2 RETURNING "status"`,
