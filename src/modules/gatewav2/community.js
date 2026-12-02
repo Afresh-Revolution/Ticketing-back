@@ -38,9 +38,10 @@ async function blockedEither(a, b) {
 
 export async function toggleFavorite(req, eventId, on) {
   const userId = requireUser(req);
-  const found = await query(`SELECT id FROM "Event" WHERE id::text = $1 LIMIT 1`, [String(eventId)]);
+  const found = await query(`SELECT e.id,e."isPublished",e."listingStatus",to_jsonb(e)->>'visibility' AS visibility FROM "Event" e WHERE e.id::text = $1 LIMIT 1`, [String(eventId)]);
   const event = found.rows?.[0];
   if (!event) throw httpError(404, 'Event not found');
+  if(on&&(event.isPublished!==true||['draft','unpublished'].includes(event.listingStatus)||['private','invite_only','circle'].includes(event.visibility)))throw httpError(404,'Event not found');
   const savedId = String(event.id);
   if (!on) {
     await query(`DELETE FROM "Favorite" WHERE "userId" = $1 AND "eventId" = $2`, [userId, savedId]);

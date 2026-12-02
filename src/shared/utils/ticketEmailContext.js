@@ -95,6 +95,7 @@ export function buildTicketEmailPayload({
 
   return {
     to: order.email,
+    processingFees: Number(order.processing_fee_paid_minor||0)/100,
     orderId: order.id ?? null,
     totalAmount: order.totalAmount ?? order.total_amount ?? null,
     eventImageUrl: event.imageUrl ?? null,

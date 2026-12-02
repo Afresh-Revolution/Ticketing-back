@@ -2,6 +2,16 @@
 
 Updated 30 November 2026. Changes span Ticketing-mobile, Ticketing and Ticketing-back. They have not been deployed by this session.
 
+## Expansion continuation
+
+The updates.md audit and phased implementation are tracked in [expansion progress](expansion/IMPLEMENTATION_PROGRESS.md) and the [24-module gap matrix](expansion/FEATURE_GAP_ANALYSIS.md).
+
+Added Paystack processing-fee quotes and checkout breakdowns on web/mobile, separate installment fee accounting, fee-inclusive receipts, server-authoritative event countdowns, calendar exports and web saved-event controls. Migration 032 was applied. The fee and lifecycle database integration checks passed with test changes rolled back and providers mocked.
+
+For a NGN 20,000 full Paystack payment, the checkout surcharge is NGN 300 (1.5%), giving NGN 20,300 due. A NGN 1,000 ticket becomes NGN 1,015. A 10% installment is NGN 2,000 principal plus NGN 30 processing fee. The surcharge is capped at NGN 2,000 per payment; no flat NGN 100 or fee-on-fee gross-up is added. It is labeled processing fee, not VAT. Free tickets and direct manual transfers do not get a Paystack fee. Fees are calculated per payment, not credited toward ticket principal.
+
+**Release prerequisite:** Paystack dashboard “Pass fees to customers” must be OFF when Gatewav adds the fee. Its current setting is unverified. See [deployment checks](expansion/DEPLOYMENT_CHECKLIST.md). The full expansion remains incomplete; no AI or provider integration is being claimed as live-verified.
+
 ## Implemented and checked
 
 - Pay small small: 10%, 30%, 50%, 70%, or the remaining balance, calculated against the original order total. For NGN 20,000, 10% is NGN 2,000. The final payment is capped at the remaining balance. Single future event occurrences are supported; recurring templates are rejected for installments.

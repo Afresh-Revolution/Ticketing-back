@@ -42,3 +42,11 @@ test('QR generation failure leaves the human-readable entry code', () => {
   const {html} = renderTicketEmail(sample);
   assert.match(html,/DEMO-NOT-VALID/); assert.doesNotMatch(html,/src="cid:/);
 });
+
+test('receipt shows processor fees separately and includes them in total paid',()=>{
+ const result=renderTicketEmail({...sample,totalAmount:20000,processingFees:406.1});
+ assert.match(result.html,/Paystack processing fees/);
+ assert.match(result.html,/20,406\.10/);
+ assert.match(result.text,/Processing fees:/);
+ assert.match(result.text,/20,406\.10/);
+});

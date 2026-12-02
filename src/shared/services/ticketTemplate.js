@@ -1,7 +1,7 @@
 import { getTicketDesign } from './ticketDesign.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = (value) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(Number(value) || 0);
+const money = (value) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value) || 0);
 const safeUrl = (value) => /^https?:\/\//i.test(String(value || '')) ? String(value) : '';
 
 /** Pure rendering: no email delivery, environment access, or database queries. */
@@ -48,7 +48,8 @@ ${hasOnline ? '<div style="padding:16px;background:#fff;border:1px solid #cbd5ce
 <div style="border-top:1px solid #cbd5ce;padding-top:20px;"><p style="${label}color:#52615d;margin:0 0 8px;">TICKET HOLDER</p><p style="font-size:22px;font-weight:700;margin:0 0 6px;">${escape(ctx.fullName || 'Guest')}</p><p style="font-size:13px;color:#52615d;margin:0;overflow-wrap:anywhere;">${escape(ctx.to)}</p></div>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:22px;font-size:13px;color:#52615d;">
 ${items.map((item) => `<tr><td style="padding:7px 8px 7px 0;">${escape(`${item.quantity} × ${item.name || 'Ticket'}`)}</td><td align="right" style="padding:7px 0;">${Number.isFinite(item.price) ? escape(money(item.price * item.quantity)) : ''}</td></tr>`).join('')}
-${ctx.totalAmount != null && Number.isFinite(Number(ctx.totalAmount)) ? `<tr><td style="padding-top:18px;border-top:1px solid #cbd5ce;${label}">TOTAL PAID</td><td align="right" style="padding-top:18px;border-top:1px solid #cbd5ce;font-size:24px;font-weight:700;color:${theme.ink};">${escape(money(ctx.totalAmount))}</td></tr>` : ''}
+${Number(ctx.processingFees)>0?`<tr><td>Paystack processing fees</td><td align="right">${escape(money(ctx.processingFees))}</td></tr>`:''}
+${ctx.totalAmount != null && Number.isFinite(Number(ctx.totalAmount)) ? `<tr><td style="padding-top:18px;border-top:1px solid #cbd5ce;${label}">TOTAL PAID</td><td align="right" style="padding-top:18px;border-top:1px solid #cbd5ce;font-size:24px;font-weight:700;color:${theme.ink};">${escape(money(Number(ctx.totalAmount)+Number(ctx.processingFees||0)))}</td></tr>` : ''}
 </table>
 <p style="font-size:10px;color:#69756f;margin:24px 0 0;letter-spacing:1px;overflow-wrap:anywhere;">${ctx.orderId ? `ORDER ${escape(ctx.orderId)}` : 'GATEWAV EVENT TICKET'}</p>
 </td></tr></table>
@@ -58,6 +59,7 @@ ${ctx.totalAmount != null && Number.isFinite(Number(ctx.totalAmount)) ? `<tr><td
   const text = [`Your GateWav ticket: ${title}`, `Ticket holder: ${ctx.fullName || 'Guest'}`, dateLabel, timeLabel, venue, selection,
     qr ? `Entry code: ${ctx.ticketCode}. Keep this code private.` : '',
     hasOnline ? 'Your private watch link will be emailed when the event goes live.' : '',
-    ctx.totalAmount != null ? `Total paid: ${money(ctx.totalAmount)}` : '', `Event details: ${eventUrl}`].filter(Boolean).join('\n');
+    Number(ctx.processingFees)>0?`Processing fees: ${money(ctx.processingFees)}`:'',
+    ctx.totalAmount != null ? `Total paid: ${money(Number(ctx.totalAmount)+Number(ctx.processingFees||0))}` : '', `Event details: ${eventUrl}`].filter(Boolean).join('\n');
   return { subject: `Your ticket - ${String(title).replace(/[\r\n]/g, ' ')}`, html, text };
 }

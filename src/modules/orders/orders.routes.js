@@ -1,3 +1,4 @@
+import { feeQuote } from './paymentFees.js';
 import manualPayments from './manualPayments.js';
 import * as payments from './payments.js';
 import { transaction, query } from '../../shared/config/db.js';
@@ -8,6 +9,7 @@ import { optionalAuth, requireAuth } from '../../middleware/auth.js';
 
 const router = express.Router();
 router.use(manualPayments);
+router.get('/payment-fee',feeQuote);
 
 router.get('/', requireAuth, getMyOrders);
 router.get('/manual-payment-details', ordersController.getManualPaymentDetailsHandler);

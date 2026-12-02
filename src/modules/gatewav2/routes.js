@@ -1,3 +1,4 @@
+import {eventLifecycle,eventCalendar} from './lifecycleRoute.js';
 import express from 'express';
 import { optionalAuth, requireAuth, requireSuperAdmin } from '../../middleware/auth.js';
 import { createRateLimit } from '../../shared/middleware/security.js';
@@ -182,6 +183,9 @@ router.get('/collections/:slug', publicLimit, asyncRoute(async (req, res) => {
   res.json(collection);
 }));
 
+router.get('/events/:id/calendar.ics',publicLimit,asyncRoute(eventCalendar));
+router.get('/events/:id/lifecycle',publicLimit,asyncRoute(eventLifecycle));
+
 router.get('/events/:id/public', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
   if (!event) return res.status(404).json({ error: 'Event not found' });
@@ -253,6 +257,10 @@ router.post('/favorites/:eventId', writeLimit, requireAuth, asyncRoute(async (re
 }));
 router.delete('/favorites/:eventId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
   res.json(await toggleFavorite(req, req.params.eventId, false));
+}));
+router.get('/favorites/:eventId/status',requireAuth,asyncRoute(async(req,res)=>{
+ const saved=(await query('SELECT 1 FROM "Favorite" WHERE "userId"=$1 AND "eventId"::text=$2',[req.userId,String(req.params.eventId)])).rows.length>0;
+ res.set('Cache-Control','no-store').json({saved});
 }));
 router.get('/favorites', requireAuth, asyncRoute(async (req, res) => {
   res.json({ events: await listFavorites(req) });

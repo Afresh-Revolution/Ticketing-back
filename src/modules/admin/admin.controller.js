@@ -1,3 +1,4 @@
+import { overrideManagedSale, deleteOnlineSale } from './saleOperations.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import {
@@ -317,6 +318,7 @@ export async function getMe(req, res) {
   try {
     const id = req.user?.id ?? req.userId;
     const role = (req.user?.role || req.userRole || 'admin').toLowerCase();
+    if (!['admin', 'superadmin'].includes(role)) return res.status(403).json({ error: 'Admin access required' });
     return res.json({
       id: id === 0 || id === '0' ? 0 : Number(id) || null,
       role: role === 'superadmin' ? 'superadmin' : 'admin',
@@ -1133,7 +1135,7 @@ export async function updateSaleStatus(req, res) {
 
     const sale = await getSaleByIdForAdmin(orderId, req);
     if (!sale) {
-      const walkInId = Number.parseInt(orderId, 10);
+      const walkInId = /^\d+$/.test(orderId) ? Number(orderId) : NaN;
       if (Number.isNaN(walkInId)) return res.status(404).json({ error: 'Sale not found' });
 
       const walkInSale = await getWalkInSaleByIdForAdmin(walkInId, req);
@@ -1186,7 +1188,11 @@ export async function updateSaleStatus(req, res) {
     }
 
     const managed = await query('SELECT access_token_hash FROM "Order" WHERE id::text=$1',[orderId]);
-    if (managed.rows[0]?.access_token_hash) return res.status(409).json({error:'Use the finance manual-payment review queue; payment status cannot be toggled for this order.'});
+    if (managed.rows[0]?.access_token_hash) {
+      if (!isSuperAdmin(req)) return res.status(403).json({ error: 'Only a superadmin can override payment status here. Use the finance review queue.' });
+      const updated = await overrideManagedSale(orderId, status, req.user?.id ?? req.userId);
+      return res.json({ message: 'Sale status updated', sale: { id: orderId, status: updated.status, ticketCode: updated.ticketCode }, emailQueued: status === 'paid' });
+    }
     const previousStatus = String(sale.status || '').toLowerCase();
     const updateResult = await query(
       `UPDATE "Order" SET "status" = $1, "updatedAt" = NOW() WHERE id::text = $2 RETURNING "status"`,
@@ -1225,7 +1231,7 @@ export async function updateSaleStatus(req, res) {
     });
   } catch (err) {
     console.error('updateSaleStatus', err);
-    return res.status(500).json({ error: err.message || 'Failed to update sale status' });
+    return res.status(err.statusCode || (err.code === '23514' ? 409 : 500)).json({ error: err.message || 'Failed to update sale status' });
   }
 }
 
@@ -1260,7 +1266,7 @@ export async function deleteSale(req, res) {
 
     const sale = await getSaleByIdForAdmin(orderId, req);
     if (!sale) {
-      const walkInId = Number.parseInt(orderId, 10);
+      const walkInId = /^\d+$/.test(orderId) ? Number(orderId) : NaN;
       if (Number.isNaN(walkInId)) return res.status(404).json({ error: 'Sale not found' });
 
       const walkInSale = await getWalkInSaleByIdForAdmin(walkInId, req);
@@ -1270,29 +1276,10 @@ export async function deleteSale(req, res) {
       return res.json({ message: 'Sale deleted', id: String(walkInId), source: 'walk_in' });
     }
 
-    // Delete dependents first for schemas without ON DELETE CASCADE.
-    await query(`DELETE FROM "ScanLog" WHERE "orderId"::text = $1`, [orderId]).catch((e) => {
-      // relation might not exist in some deployments; ignore undefined-table errors.
-      if (e?.code === '42P01') return null;
-      throw e;
-    });
-    await query(`DELETE FROM "OrderItem" WHERE "orderId"::text = $1`, [orderId]).catch((e) => {
-      if (e?.code === '42P01') return null;
-      throw e;
-    });
+    const removed = await deleteOnlineSale(orderId);
+    if (!removed) return res.status(404).json({ error: 'Sale not found' });
 
-    const removed = await query(
-      `DELETE FROM "Order"
-       WHERE id::text = $1
-       RETURNING id::text AS id`,
-      [orderId]
-    ).catch((e) => {
-      if (e?.code === '42P01') return { rows: [] };
-      throw e;
-    });
-    if (!removed.rows?.length) return res.status(404).json({ error: 'Sale not found' });
-
-    return res.json({ message: 'Sale deleted', id: removed.rows[0].id });
+    return res.json({ message: 'Sale deleted', id: removed.id });
   } catch (err) {
     console.error('deleteSale', err);
     return res.status(500).json({ error: err.message || 'Failed to delete sale' });

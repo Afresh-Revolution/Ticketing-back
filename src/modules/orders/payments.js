@@ -1,3 +1,4 @@
+import { paymentFee } from './paymentFees.js';
 import { eventInterval } from '../gatewav2/discoveryRules.js';
 import crypto from 'node:crypto';
 import { query, transaction, createId } from '../../shared/config/db.js';
@@ -80,10 +81,11 @@ export async function recordSuccess(attempt, tx) {
     const order = await loadPaymentOrder(attempt.order_id, true);
     const current = (await query('SELECT * FROM payment_attempts WHERE id=$1 FOR UPDATE', [attempt.id])).rows[0];
     if (current.status === 'success') return order;
-    const credited = Number(order.paid_minor) + Number(current.amount_minor);
+    const credited = Number(order.paid_minor) + Number(current.amount_minor) - Number(current.processing_fee_minor||0);
     if(!Number.isSafeInteger(credited))throw fail('Payment amount exceeds supported limits');
     await query(`UPDATE payment_attempts SET status='success', provider_transaction_id=$2, confirmed_at=now() WHERE id=$1`,
       [attempt.id, `${attempt.provider}:${tx.id}`]);
+    await query('UPDATE "Order" SET processing_fee_paid_minor=processing_fee_paid_minor+$2 WHERE id=$1',[order.id,Number(current.processing_fee_minor||0)]);
     const event=(await query('SELECT "isPublished","listingStatus" FROM "Event" WHERE id=$1',[order.eventId])).rows[0];
     let reason = order.status === 'paid' || credited > minorUnits(order.totalAmount) ? 'excess_payment' : null;
     if(!event?.isPublished||event.listingStatus==='cancelled')reason='event_unavailable';
@@ -108,7 +110,7 @@ export async function recordSuccess(attempt, tx) {
 export function paymentSummary(order) {
   return { id: order.id, status: order.status, paymentPlan: order.payment_plan, totalAmount: Number(order.totalAmount),
     paidAmount: Number(order.paid_minor)/100, remainingAmount: Math.max(0,minorUnits(order.totalAmount)-Number(order.paid_minor))/100,
-    deadline: order.payment_deadline, holdExpiresAt: order.hold_expires_at, manualState: order.manual_state };
+    deadline: order.payment_deadline, holdExpiresAt: order.hold_expires_at, manualState: order.manual_state, processingFeesPaid:Number(order.processing_fee_paid_minor||0)/100 };
 }
 export async function initialize(req,res) {
   try {
@@ -124,10 +126,13 @@ export async function initialize(req,res) {
       if(fresh.status==='pending')await query(`UPDATE "Order" SET hold_expires_at=now()+interval '30 minutes' WHERE id=$1`,[fresh.id]);
       const amount = installmentAmount(minorUnits(fresh.totalAmount),Number(fresh.paid_minor),fresh.payment_plan === 'installments' ? Number(req.body.percent || 10) : 100);
       // Reuse an unfinished attempt to make repeated taps safe. Later payments use a new reference.
-      const existing = (await query(`SELECT * FROM payment_attempts WHERE order_id=$1 AND provider='paystack' AND status='pending' AND amount_minor=$2 ORDER BY created_at DESC LIMIT 1`,[order.id,amount])).rows[0];
+      const existing = (await query(`SELECT * FROM payment_attempts WHERE order_id=$1 AND provider='paystack' AND status='pending' AND amount_minor-processing_fee_minor=$2 AND fee_policy='ng-percentage-v2' ORDER BY created_at DESC LIMIT 1`,[order.id,amount])).rows[0];
+      const quote=existing?{chargeMinor:Number(existing.amount_minor),feeMinor:Number(existing.processing_fee_minor)}:paymentFee(amount);
+      if(quote.feeMinor>0&&!Number.isSafeInteger(req.body.expectedChargeMinor))throw fail('Review the processing fee in the latest checkout before paying.',409);
+      if(req.body.expectedChargeMinor!=null && Number(req.body.expectedChargeMinor)!==quote.chargeMinor)throw fail('The payment total changed. Refresh the fee breakdown before continuing.',409);
       if (existing) return existing;
       const reference = `gw_${crypto.randomBytes(18).toString('hex')}`;
-      return (await query(`INSERT INTO payment_attempts(id,order_id,reference,provider,amount_minor) VALUES($1,$2,$3,'paystack',$4) RETURNING *`,[createId(),order.id,reference,amount])).rows[0];
+      return (await query(`INSERT INTO payment_attempts(id,order_id,reference,provider,amount_minor,processing_fee_minor,fee_policy) VALUES($1,$2,$3,'paystack',$4,$5,'ng-percentage-v2') RETURNING *`,[createId(),order.id,reference,quote.chargeMinor,quote.feeMinor])).rows[0];
     });
     let url = attempt.authorization_url;
     if (!url) {
@@ -142,7 +147,7 @@ export async function initialize(req,res) {
       if (!url || new URL(url).protocol !== 'https:') throw fail('Payment provider returned an invalid checkout URL',502);
       await query('UPDATE payment_attempts SET authorization_url=$2 WHERE id=$1',[attempt.id,url]);
     }
-    res.json({authorizationUrl:url,reference:attempt.reference,amount:Number(attempt.amount_minor)/100});
+    res.json({authorizationUrl:url,reference:attempt.reference,amount:Number(attempt.amount_minor)/100,processingFee:Number(attempt.processing_fee_minor||0)/100,principalAmount:(Number(attempt.amount_minor)-Number(attempt.processing_fee_minor||0))/100});
   } catch(e) { res.status(e.statusCode || 500).json({error:e.message}); }
 }
 export async function verify(req,res) {
