@@ -1,3 +1,4 @@
+import {calculatePlatformFee,eventPlatformFee,waivedEventIds,withdrawalReviewError} from '../promotions/waiverService.js';
 import { overrideManagedSale, deleteOnlineSale } from './saleOperations.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
@@ -1859,7 +1860,7 @@ async function getEventWithdrawalMetrics(eventId) {
   const grossPaid = Number(row.gross_paid) || 0;
   const grossAll = Number(row.gross_all) || 0;
   const ticketsSold = Number(row.tickets_sold) || 0;
-  const gross = grossPaid > 0 ? grossPaid : grossAll;
+  const gross = grossPaid; // Unpaid orders are never withdrawable revenue.
   return { gross, ticketsSold };
 }
 
@@ -1888,6 +1889,7 @@ function withdrawalUserJoinSql(alias = 'w') {
 }
 
 async function buildWithdrawalInsert({ userId, eventId, gross, platformFee, netAmount, bank }) {
+  const feeQuote = await eventPlatformFee(eventId,gross);
   const cols = await getPublicTableColumns('Withdrawal');
   if (!cols.length) throw new Error('Withdrawal table not found');
   const byName = Object.fromEntries(cols.map((c) => [c.column_name, c]));
@@ -1906,6 +1908,8 @@ async function buildWithdrawalInsert({ userId, eventId, gross, platformFee, netA
     eventId: eid,
     grossAmount: gross,
     platformFee: platformFee,
+    waived_fee: feeQuote.waivedFee,
+    waiver_event_id: feeQuote.waived ? String(eventId) : null,
     amount: netAmount,
     netAmount,
     status: 'pending',
@@ -1931,6 +1935,8 @@ async function buildWithdrawalInsert({ userId, eventId, gross, platformFee, netA
     'eventId',
     'grossAmount',
     'platformFee',
+    'waived_fee',
+    'waiver_event_id',
     'amount',
     'netAmount',
     'status',
@@ -1986,7 +1992,7 @@ function withdrawalNetAmount(w) {
   const storedNet = Number(w.netAmount ?? w.amount) || 0;
   if (storedNet > 0 && (gross <= 0 || storedNet <= gross)) return storedNet;
   if (gross > 0) {
-    const computedFee = fee > 0 ? fee : Math.round(gross * 0.15 * 100) / 100;
+    const computedFee = w.platformFee != null ? fee : Math.round(gross * 0.15 * 100) / 100;
     return Math.round((gross - computedFee) * 100) / 100;
   }
   return storedNet;
@@ -1995,7 +2001,7 @@ function withdrawalNetAmount(w) {
 function mapWithdrawalRow(w, extras = {}) {
   const gross = Number(w.grossAmount) || 0;
   const platformFee =
-    Number(w.platformFee) || (gross > 0 ? Math.round(gross * 0.15 * 100) / 100 : 0);
+    w.platformFee != null ? Number(w.platformFee) : (gross > 0 ? Math.round(gross * 0.15 * 100) / 100 : 0);
   const netAmount = withdrawalNetAmount({ ...w, grossAmount: gross, platformFee });
   return {
     id: String(w.id),
@@ -2003,6 +2009,8 @@ function mapWithdrawalRow(w, extras = {}) {
     adminId: String(w.userId ?? w.adminId ?? ''),
     grossAmount: gross,
     platformFee,
+    waivedFee: Number(w.waived_fee)||0,
+    waiverEventId: w.waiver_event_id||null,
     netAmount,
     status: w.status || 'pending',
     paystackReference: w.paystackReference ?? null,
@@ -2267,11 +2275,13 @@ export async function getWithdrawPage(req, res) {
         latestByEvent.set(w.eventId, w);
       }
     }
+    const waivedEvents = await waivedEventIds();
     events = events.map((ev) => {
       const latest = latestByEvent.get(ev.id);
       const withdrawnGross = withdrawnGrossByEvent.get(ev.id) || 0;
       const remainingGross = eventRemainingGross(ev.gross_revenue, withdrawnGross);
-      const available_to_withdraw = netFromRemainingGross(remainingGross);
+      const feeQuote = calculatePlatformFee(remainingGross,waivedEvents.has(ev.id));
+      const available_to_withdraw = feeQuote.netAmount;
       const withdrawn_net = withdrawnNetByEvent.get(ev.id) || null;
 
       let withdrawal_status = null;
@@ -2284,12 +2294,18 @@ export async function getWithdrawPage(req, res) {
         ...ev,
         withdrawn_gross: withdrawnGross,
         available_to_withdraw,
+        platform_fee: feeQuote.platformFee,
+        waived_fee: feeQuote.waivedFee,
+        first_event_waiver: feeQuote.waived,
         withdrawal_status,
         withdrawn_net: withdrawn_net > 0 ? withdrawn_net : (latest?.netAmount ?? null),
         withdrawn_at: latest?.createdAt || null,
       };
     });
 
+    kpi.availableToWithdraw = Math.round(events.reduce((sum,event)=>sum+event.available_to_withdraw,0)*100)/100;
+    if(!superAdmin) kpi.totalFees = Math.round(events.reduce((sum,event)=>sum+calculatePlatformFee(event.gross_revenue,waivedEvents.has(event.id)).platformFee,0)*100)/100;
+    kpi.waivedFees = Math.round(events.reduce((sum,event)=>sum+calculatePlatformFee(event.gross_revenue,waivedEvents.has(event.id)).waivedFee,0)*100)/100;
     let bankAccount = null;
     const baRow = await getBankAccountForUser(userId);
     if (baRow) {
@@ -2402,8 +2418,7 @@ export async function createWithdrawal(req, res) {
       return res.status(400).json({ error: 'No remaining balance to withdraw for this event' });
     }
 
-    const platformFee = Math.round(gross * 0.15 * 100) / 100;
-    const netAmount = netFromRemainingGross(gross);
+    const {platformFee,netAmount} = await eventPlatformFee(eventId,gross);
     if (netAmount <= 0) {
       return res.status(400).json({ error: 'Available balance must be above ₦0' });
     }
@@ -2482,6 +2497,12 @@ export async function reviewWithdrawal(req, res) {
     const newStatus = action === 'approve' ? 'completed' : 'rejected';
     let payout = { method: null, reference: null, reason: null };
     if (action === 'approve') {
+      const event = (await query('SELECT id,"createdBy","listingStatus" FROM "Event" WHERE id::text=$1',[String(w.eventId)])).rows[0];
+      const completed = (await query(`SELECT "grossAmount","netAmount",amount FROM "Withdrawal" WHERE "eventId"::text=$1 AND status='completed'`,[String(w.eventId)])).rows;
+      const metrics = await getEventWithdrawalMetrics(w.eventId);
+      const quote = await eventPlatformFee(w.eventId, w.grossAmount);
+      const reviewError = withdrawalReviewError({event,withdrawal:w,availableGross:eventRemainingGross(metrics.gross,effectiveCompletedWithdrawnGross(completed)),quote});
+      if(reviewError)return res.status(409).json({error:reviewError});
       payout = await executeWithdrawalPayout(w);
     }
 

@@ -1,6 +1,7 @@
 import notificationRoutes from './modules/notifications/notificationRoutes.js';
 import {startNotificationWorker} from './modules/notifications/notificationService.js';
 import waviRoutes, {startWaviMaintenance} from './modules/wavi/waviRoutes.js';
+import waiverRoutes from './modules/promotions/waiverRoutes.js';
 import growthOperations from './modules/gatewav2/growthOperations.js';
 import whatsappAdmin from './modules/gatewav2/whatsappAdmin.js';
 import { verifyWebhook, receiveWebhook, startWhatsAppWorker, publicConfig } from './modules/gatewav2/whatsapp.js';
@@ -87,6 +88,7 @@ app.use("/api/whatsapp/admin",adminRateLimit,whatsappAdmin);
 app.use("/api/gatewav2", gatewav2Routes);
 app.use("/api/growth",adminRateLimit,growthOperations);
 app.use("/api/wavi",waviRoutes);
+app.use("/api/promotions/first-event",waiverRoutes);
 app.use("/api/notifications",notificationRoutes);
 
 app.get("/health", (req, res) => {
