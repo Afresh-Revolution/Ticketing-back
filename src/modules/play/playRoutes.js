@@ -36,7 +36,7 @@ router.use(requireAuth,createRateLimit({windowMs:60000,max:60,message:'Please wa
 router.get('/capabilities',wrap(async(_req,res)=>res.json({couponRewardsEnabled:couponRewardsEnabled()})));
 router.get('/manage/events/:eventId',wrap(async(req,res)=>{await assertManager(req,req.params.eventId);res.json({quizzes:(await query('SELECT * FROM play_quizzes WHERE event_id=$1 ORDER BY created_at DESC LIMIT 100',[req.params.eventId])).rows});}));
 router.post('/quizzes',wrap(async(req,res)=>{
- const eventId=req.body?.eventId||null;await manage(req,{event_id:eventId});const body=validateQuiz(req.body);if(!eventId&&body.config.eligibility!=='registered')throw fail(400,'General activities require registered-user eligibility');
+ const eventId=req.body?.eventId!=null&&req.body.eventId!==''?String(req.body.eventId):null;await manage(req,{event_id:eventId});const body=validateQuiz(req.body);if(!eventId&&body.config.eligibility!=='registered')throw fail(400,'General activities require registered-user eligibility');
  const id=createId();await transaction(async()=>{await query('INSERT INTO play_quizzes(id,event_id,owner_id,title,kind,config) VALUES($1,$2,$3,$4,$5,$6::jsonb)',[id,eventId,uid(req),body.title,body.kind,JSON.stringify(body.config)]);await audit(req,id,'draft_created');});res.status(201).json({id});
 }));
 router.put('/quizzes/:id',wrap(async(req,res)=>{

@@ -24,6 +24,7 @@ import {
   ensureEventStreamingSchema,
   ensureUserEmailUnique,
   ensurePushTokenSchema,
+  ensurePlaySchema,
 } from "./shared/config/db.js";
 import {
   applySecurityMiddleware,
@@ -120,6 +121,7 @@ ensureUserSequence()
   .then(() => ensureUserEmailUnique())
   .then(() => ensurePushTokenSchema())
   .then(() => ensureGatewav2Schema())
+  .then(() => ensurePlaySchema())
   .then(() => {
     if(process.env.GATEWAV_DISABLE_WORKERS!=='1'){startPaymentWorker();startWhatsAppWorker();startNotificationWorker();startWaviMaintenance();}
     app.listen(port, () => {
