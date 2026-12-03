@@ -225,21 +225,27 @@ export function resolveOgImage(candidates, apiOrigin) {
     }
     if (isVideoAssetUrl(url)) continue;
     const clean = url.split('?')[0].toLowerCase();
+    if (clean.endsWith('.svg')) continue;
     const type = clean.endsWith('.png')
       ? 'image/png'
       : clean.endsWith('.webp')
         ? 'image/webp'
-        : clean.endsWith('.svg')
-          ? 'image/svg+xml'
-          : 'image/jpeg';
+        : 'image/jpeg';
     return { url, type, width: 1200, height: 630 };
   }
   return null;
 }
 
-export function renderSocialMetaTags({ title, description, canonicalUrl, image, siteName = 'Gatewav' }) {
+export function renderSocialMetaTags({
+  title,
+  description,
+  canonicalUrl,
+  image,
+  siteName = 'GateWav',
+  includeSiteInTitle = true,
+}) {
   const shortDesc = String(description || `Experience ${title} on ${siteName}`).replace(/\s+/g, ' ').trim().slice(0, 200);
-  const ogTitle = `${title} · ${siteName}`;
+  const ogTitle = includeSiteInTitle ? `${title} · ${siteName}` : String(title || siteName);
   const imageTags = image
     ? [
         `<meta property="og:image" content="${escapeHtml(image.url)}" />`,

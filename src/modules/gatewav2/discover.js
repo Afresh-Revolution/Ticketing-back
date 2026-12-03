@@ -432,12 +432,18 @@ export function shareHtml(event, canonicalUrl) {
   const base = frontendBase();
   const apiBase = canonicalApiBase();
   const url = `${base}/event/${encodeURIComponent(event.id)}`;
-  const canonical = canonicalUrl || `${apiBase}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
+  const appRedirectUrl = `${base}/#/event/${encodeURIComponent(event.id)}`;
+  const canonical = canonicalUrl || url;
   const image = resolveOgImage(
     [event.imageUrl, ...(Array.isArray(event.imageUrls) ? event.imageUrls : [])],
     apiBase,
-  );
-  const rawTitle = String(event.title || 'Gatewav event').slice(0, 140);
+  ) || {
+    url: `${apiBase}/api/gatewav2/og-default.png`,
+    type: 'image/png',
+    width: 1200,
+    height: 630,
+  };
+  const title = String(event.title || 'GateWav Event').replace(/\s+/g, ' ').trim().slice(0, 140);
   const dateLabel = event.date && !Number.isNaN(new Date(event.date).getTime())
     ? new Intl.DateTimeFormat('en-NG', {
         weekday: 'short',
@@ -447,7 +453,6 @@ export function shareHtml(event, canonicalUrl) {
       }).format(new Date(event.date))
     : '';
   const cityLabel = String(event.city || event.citySlug || '').trim();
-  const title = [rawTitle, [dateLabel, cityLabel].filter(Boolean).join(' · ')].filter(Boolean).join(' — ');
   const priceNum = Number(event.startingPrice ?? event.price);
   const priceLabel = event.purchasable === false
     ? 'Unavailable'
@@ -455,8 +460,9 @@ export function shareHtml(event, canonicalUrl) {
       ? `Tickets from ₦${priceNum.toLocaleString('en-NG')}`
       : 'Free entry';
   const venueLabel = String(event.venue || event.location || '').trim();
-  const fallbackDesc = `🎟️ ${priceLabel}${venueLabel ? ` · ${venueLabel}` : ''}`;
-  const description = String(event.description || fallbackDesc).replace(/\s+/g, ' ').trim().slice(0, 200);
+  const metaLine = [dateLabel, venueLabel || cityLabel, priceLabel].filter(Boolean).join(' · ');
+  const rawDescription = String(event.description || '').replace(/\s+/g, ' ').trim();
+  const description = (rawDescription || metaLine || `Experience ${title} on GateWav`).slice(0, 200);
   const json = {
     '@context': 'https://schema.org',
     '@type': 'Event',
@@ -489,17 +495,22 @@ export function shareHtml(event, canonicalUrl) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(title)} · Gatewav</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="${escapeHtml(base)}/favicon.ico?v=gw-gateway-2026-05" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="${escapeHtml(base)}/favicon-32x32.png?v=gw-gateway-2026-05" />
+  <link rel="apple-touch-icon" sizes="180x180" href="${escapeHtml(base)}/apple-touch-icon.png?v=gw-gateway-2026-05" />
+  <title>${escapeHtml(title)} · GateWav</title>
   <link rel="canonical" href="${escapeHtml(canonical)}" />
-  ${renderSocialMetaTags({ title, description, canonicalUrl: canonical, image })}
+  ${renderSocialMetaTags({ title, description, canonicalUrl: canonical, image, siteName: 'GateWav', includeSiteInTitle: false })}
   <script type="application/ld+json">${jsonLdScript(json)}</script>
+  <script>window.location.replace(${jsonLdScript(appRedirectUrl)});</script>
 </head>
 <body>
   <main>
     ${image ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />` : ''}
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(description)}</p>
-    <p><a href="${escapeHtml(url)}">View event and tickets</a></p>
+    <p><a href="${escapeHtml(appRedirectUrl)}">View event and tickets</a></p>
     <p>No account is required to view this public listing.</p>
   </main>
 </body>

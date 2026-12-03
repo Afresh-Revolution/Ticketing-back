@@ -381,8 +381,8 @@ function requestOrigin(req) {
 router.get('/events/:id/share', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
   if (!event) return res.status(404).type('html').send('<p>Event not found</p>');
-  const canonical = `${requestOrigin(req)}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
-  res.type('html').send(shareHtml(event, canonical));
+  res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
+  res.type('html').send(shareHtml(event));
 }));
 router.get('/microsites/:slug', publicLimit, asyncRoute(async (req, res) => {
   const result = await publicMicrositeBySlug(req.params.slug);
