@@ -27,4 +27,7 @@ CREATE TABLE IF NOT EXISTS play_reward_claims (
 CREATE TABLE IF NOT EXISTS play_audit (
  id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,quiz_id TEXT,action TEXT NOT NULL,details JSONB NOT NULL DEFAULT '{}',created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE play_quizzes DROP CONSTRAINT IF EXISTS play_quizzes_owner_id_fkey;
+ALTER TABLE play_attempts DROP CONSTRAINT IF EXISTS play_attempts_user_id_fkey;
+ALTER TABLE play_reward_claims DROP CONSTRAINT IF EXISTS play_reward_claims_user_id_fkey;
 COMMIT;

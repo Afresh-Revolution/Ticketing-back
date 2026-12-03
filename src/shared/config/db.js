@@ -527,6 +527,9 @@ export async function ensurePlaySchema() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )
     `);
+    await query(`ALTER TABLE play_quizzes DROP CONSTRAINT IF EXISTS play_quizzes_owner_id_fkey`);
+    await query(`ALTER TABLE play_attempts DROP CONSTRAINT IF EXISTS play_attempts_user_id_fkey`);
+    await query(`ALTER TABLE play_reward_claims DROP CONSTRAINT IF EXISTS play_reward_claims_user_id_fkey`);
   } catch (err) {
     console.warn('[db] ensurePlaySchema:', err.message);
   }
