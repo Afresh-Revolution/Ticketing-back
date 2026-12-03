@@ -626,13 +626,12 @@ export async function patchAdminEvent(req, res) {
            "imageUrl" = COALESCE($5, "imageUrl"),
            "startTime" = COALESCE($6, "startTime"),
            "description" = COALESCE($7, "description"),
-           "organizer" = COALESCE($8, "organizer"),
-           "isTrending" = COALESCE($9, "isTrending"),
-           "isPublished" = COALESCE($10, "isPublished"),
-           "venue" = COALESCE($11, "venue"),
-           "category" = COALESCE($12, "category"),
+           "isTrending" = COALESCE($8, "isTrending"),
+           "isPublished" = COALESCE($9, "isPublished"),
+           "venue" = COALESCE($10, "venue"),
+           "category" = COALESCE($11, "category"),
            "updatedAt" = NOW()
-       WHERE "id"::text = $13::text
+       WHERE "id"::text = $12::text
        RETURNING "id"`,
       [
         body.title ?? null,
@@ -642,7 +641,6 @@ export async function patchAdminEvent(req, res) {
         body.imageUrl ?? null,
         body.startTime ?? null,
         body.description ?? null,
-        body.organizer ?? null,
         typeof body.isTrending === 'boolean' ? body.isTrending : null,
         typeof body.isPublished === 'boolean' ? body.isPublished : null,
         body.venue ?? null,
