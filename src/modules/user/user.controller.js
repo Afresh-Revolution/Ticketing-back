@@ -9,16 +9,16 @@ export async function getMyOrders(req, res) {
     if (userId == null || userId === '') {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    if (Number(userId) === 0) {
-      return res.json([]);
-    }
-    const profile = await userPageModel.getProfile(userId);
+    res.set('Cache-Control', 'no-store');
+    const isSystemAdmin = Number(userId) === 0 && req.user?.role === 'superadmin';
+    const profile = isSystemAdmin ? null : await userPageModel.getProfile(userId);
     const userEmail = profile?.email ?? req.user?.email ?? '';
     if (!userEmail) {
       return res.status(400).json({ error: 'Account email not found' });
     }
-    await userPageModel.linkGuestOrdersToUser(userId, userEmail);
-    const orders = await userPageModel.getMyOrders(userId, userEmail);
+    // The system admin is a signed identity without a row in User.
+    if (!isSystemAdmin) await userPageModel.linkGuestOrdersToUser(userId, userEmail);
+    const orders = await userPageModel.getMyOrders(userId, userEmail, isSystemAdmin);
     const list = orders.map((o) => ({
       id: String(o.id),
       eventId: o.eventId != null ? String(o.eventId) : null,

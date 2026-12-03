@@ -63,7 +63,7 @@ export const userPageModel = {
   },
 
   /** Fetches paid orders linked to the account or purchased with the same email. */
-  async getMyOrders(userId, userEmail) {
+  async getMyOrders(userId, userEmail, isSystemAdmin = false) {
     const normalizedEmail = normalizeBuyerEmail(userEmail);
     const { rows } = await query(
       `SELECT o.id AS "orderId", o."eventId", o."fullName", o.email, o."totalAmount", o.status, o."ticketCode", o."createdAt" AS "orderCreatedAt",
@@ -78,10 +78,10 @@ export const userPageModel = {
        WHERE o.status = 'paid'
          AND (
            o."userId" = $1
-           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2 AND EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true))
+           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2 AND (($3::boolean AND $1 = 0) OR EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true)))
          )
        ORDER BY o."createdAt" DESC`,
-      [userId, normalizedEmail]
+      [userId, normalizedEmail, isSystemAdmin]
     );
     const orders = [];
     for (const r of rows) {
