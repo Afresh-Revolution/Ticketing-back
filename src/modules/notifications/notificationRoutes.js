@@ -6,7 +6,7 @@ import {validateReminder} from './reminderRules.js';
 const router=express.Router();router.use(requireAuth);
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(e=>e.statusCode?res.status(e.statusCode).json({error:e.message}):next(e));
 const fail=(code,message)=>Object.assign(new Error(message),{statusCode:code});
-const user=req=>{const id=Number(req.userId);if(!Number.isSafeInteger(id)||id<1)throw fail(401,'Sign in to manage reminders');return id;};
+const user=req=>{const id=Number(req.userId);if(!Number.isSafeInteger(id)||id<0)throw fail(401,'Sign in to manage reminders');return id;};
 router.get('/preferences',wrap(async(req,res)=>{res.json((await query('SELECT reminders,quiet_start,quiet_end,timezone FROM "NotificationPreference" WHERE "userId"=$1',[user(req)])).rows[0]||{reminders:true,quiet_start:null,quiet_end:null,timezone:'Africa/Lagos'});}));
 router.put('/preferences',wrap(async(req,res)=>{
  const id=user(req),{reminders,quiet_start,quiet_end,timezone}=req.body||{};

@@ -18,7 +18,7 @@ function amount(value, label) {
 
 async function ownedBrand(req) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to manage a sponsor profile');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to manage a sponsor profile');
   const brand = (await query(`SELECT * FROM "SponsorBrand" WHERE "ownerUserId"=$1 LIMIT 1`, [userId])).rows[0];
   if (!brand) throw httpError(404, 'Create a sponsor profile first');
   return brand;
@@ -26,7 +26,7 @@ async function ownedBrand(req) {
 
 export async function saveSponsorBrand(req, body = {}) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to create a sponsor profile');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to create a sponsor profile');
   const name = bounded(body.name, 'Brand name', 160, true);
   const description = bounded(body.description, 'Brand description', 4000);
   const category = bounded(body.category, 'Brand category', 100);

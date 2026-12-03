@@ -15,7 +15,7 @@ const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(e=>e.statusCod
 const enabled=()=>process.env.WAVI_ENABLED==='true'&&Boolean(process.env.OPENAI_API_KEY)&&(process.env.WAVI_PROVIDER||'openai')==='openai';
 const playDraftsEnabled=()=>enabled()&&process.env.WAVI_PLAY_DRAFTS_ENABLED==='true';
 const limit=(name,fallback)=>{const n=Number(process.env[name]);return Number.isSafeInteger(n)&&n>0?n:fallback;};
-const uid=req=>{const id=String(req.userId??'');if(!id||id==='0'||id.length>128)throw fail(401,'Sign in to use WAVI');return id;};
+const uid=req=>{const id=String(req.userId??'');if(!id||id.length>128)throw fail(401,'Sign in to use WAVI');return id;};
 function card(e){return{id:String(e.id),title:String(e.title).slice(0,200),city:String(e.city||e.location||'').slice(0,200),date:e.date,startingPrice:e.purchasable?e.startingPrice:null,currency:'NGN',availability:e.availability,priceBasis:e.priceBasis};}
 export const waviServices={
  async search(args){const result=await searchEvents({...args,page:1,pageSize:6});return{events:result.events.map(card),total:result.total};},

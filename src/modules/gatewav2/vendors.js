@@ -26,7 +26,7 @@ function money(value, field) {
 
 async function ownedVendor(req) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to manage a vendor profile');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to manage a vendor profile');
   const result = await query(`SELECT * FROM "VendorProfile" WHERE "userId" = $1 LIMIT 1`, [userId]);
   if (!result.rows[0]) throw httpError(404, 'Create a vendor profile first');
   return result.rows[0];
@@ -66,7 +66,7 @@ export async function vendorProfile(vendorId) {
 
 export async function saveVendorProfile(req, body = {}) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to create a vendor profile');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to create a vendor profile');
   const businessName = text(body.businessName, 'Business name', 160, true);
   const bio = text(body.bio, 'Biography', 4000);
   const location = text(body.location, 'Location', 160);

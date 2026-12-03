@@ -116,7 +116,7 @@ export async function updateAgendaSession(req, eventId, sessionId, body = {}) {
 
 export async function bookmarkAgendaSession(req, sessionId) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to save an agenda session');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to save an agenda session');
   const session = (await query(
     `SELECT s.id, s."eventId" FROM "EventAgendaSession" s
      WHERE s.id = $1 AND s.status = 'scheduled' LIMIT 1`,
@@ -133,7 +133,7 @@ export async function bookmarkAgendaSession(req, sessionId) {
 
 export async function removeAgendaBookmark(req, sessionId) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to manage saved agenda sessions');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to manage saved agenda sessions');
   await query(
     `DELETE FROM "EventAgendaBookmark" WHERE "sessionId" = $1 AND "userId" = $2`,
     [String(sessionId), userId],

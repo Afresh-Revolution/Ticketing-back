@@ -110,7 +110,7 @@ export async function listPublishedSurveys(req, eventId) {
 
 export async function submitSurvey(req, eventId, surveyId, body = {}) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to submit event feedback');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to submit event feedback');
   const survey = (await query(
     `SELECT id, questions FROM "EventSurvey" WHERE id=$1 AND "eventId"=$2 AND status='published'`,
     [String(surveyId), String(eventId)],

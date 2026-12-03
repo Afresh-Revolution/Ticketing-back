@@ -28,7 +28,7 @@ export async function saveCertificateTemplate(req, eventId, body = {}) {
 
 export async function issueAttendanceCertificate(req, eventId) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to request a certificate');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to request a certificate');
   const event = await publicEventDetail(eventId);
   if (!event) throw httpError(404, 'Event not found');
   const template = (await query(
@@ -63,7 +63,7 @@ export async function issueAttendanceCertificate(req, eventId) {
 
 export async function listMyCertificates(req) {
   const userId = userIdOf(req);
-  if (userId == null || userId <= 0) throw httpError(401, 'Sign in to view certificates');
+  if (userId == null || userId < 0) throw httpError(401, 'Sign in to view certificates');
   const result = await query(
     `SELECT c.id, c."eventId", c."verificationId", c.title, c.issuer, c."recipientName", c."issuedAt",
        c."revokedAt", e.title AS "eventTitle"
