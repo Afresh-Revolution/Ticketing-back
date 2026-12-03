@@ -367,10 +367,15 @@ export async function listCollections() {
   return result.rows || [];
 }
 
-export async function publicEventDetail(eventId) {
+export async function publicEventDetail(eventId, { includePast = false } = {}) {
   const event = await loadEvent(eventId);
   if (!event || event.isPublished !== true || ['cancelled','draft','unpublished'].includes(String(event.listingStatus)) || ['private','invite_only','circle'].includes(event.visibility)) return null;
-  const searched = await searchEvents({page:1,pageSize:1,ids:String(event.id)});
+  const searched = await searchEvents({
+    page: 1,
+    pageSize: 1,
+    ids: String(event.id),
+    ...(includePast ? { includePast: 'true' } : {}),
+  });
   const base = searched.events[0];
   if(!base)return null;
   return {
@@ -503,7 +508,7 @@ export function shareHtml(event, canonicalUrl) {
   <link rel="canonical" href="${escapeHtml(canonical)}" />
   ${renderSocialMetaTags({ title, description, canonicalUrl: canonical, image, siteName: 'GateWav', includeSiteInTitle: false })}
   <script type="application/ld+json">${jsonLdScript(json)}</script>
-  <script>window.location.replace(${jsonLdScript(appRedirectUrl)});</script>
+  <script>window.location.replace(${jsonLdScript(appRedirectUrl)} + window.location.search);</script>
 </head>
 <body>
   <main>

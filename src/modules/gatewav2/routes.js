@@ -48,6 +48,7 @@ import { flagEnabled } from './access.js';
 import {
   collectionBySlug,
   canonicalApiBase,
+  frontendBase,
   listCities,
   listCollections,
   listPublicMicrositeSlugs,
@@ -379,9 +380,19 @@ function requestOrigin(req) {
   return `${proto}://${host}`;
 }
 router.get('/events/:id/share', publicLimit, asyncRoute(async (req, res) => {
-  const event = await publicEventDetail(req.params.id);
+  const event = await publicEventDetail(req.params.id, { includePast: true });
   if (!event) return res.status(404).type('html').send('<p>Event not found</p>');
-  res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
+  // Preview crawlers need metadata; people should go straight to the event.
+  // Use HTTP redirection so this also works when inline scripts are blocked.
+  res.vary('User-Agent');
+  res.set('Cache-Control', 'no-store');
+  const previewCrawler = /facebookexternalhit|Facebot|WhatsApp|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Pinterestbot|Googlebot|bingbot|Applebot/i.test(req.get('User-Agent') || '');
+  if (!previewCrawler) {
+    const base = frontendBase();
+    const queryIndex = req.originalUrl.indexOf('?');
+    const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : '';
+    return res.redirect(302, base + '/#/event/' + encodeURIComponent(event.id) + query + (query ? '&' : '?') + 'gw_open_app=1');
+  }
   res.type('html').send(shareHtml(event));
 }));
 router.get('/microsites/:slug', publicLimit, asyncRoute(async (req, res) => {
