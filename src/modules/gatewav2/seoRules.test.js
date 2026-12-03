@@ -59,11 +59,10 @@ test('countdown graphic bounds long event titles to the available lines', () => 
   assert.match(svg, /…<\/tspan>/);
 });
 
-test('resolveOgImage transforms Cloudinary artwork to 1200x630 without cropping and falls back to default PNG', () => {
+test('resolveOgImage transforms Cloudinary artwork to 1200x630 without cropping and returns null when missing', () => {
   const img = resolveOgImage(
     'http://res.cloudinary.com/demo/image/upload/v123/event.png',
     'https://api.example.test',
-    'https://api.example.test/api/gatewav2/og-default.png',
   );
   assert.equal(img.url, 'https://res.cloudinary.com/demo/image/upload/c_pad,w_1200,h_630,b_rgb:101522,f_jpg,q_auto/v123/event.png');
   assert.equal(img.width, 1200);
@@ -73,13 +72,11 @@ test('resolveOgImage transforms Cloudinary artwork to 1200x630 without cropping 
   const videoCover = resolveOgImage(
     'https://res.cloudinary.com/demo/video/upload/v123/clip.mp4',
     'https://api.example.test',
-    'https://api.example.test/api/gatewav2/og-default.png',
   );
   assert.equal(videoCover.url, 'https://res.cloudinary.com/demo/video/upload/so_0,c_pad,w_1200,h_630,b_rgb:101522,f_jpg,q_auto/v123/clip.jpg');
 
-  const fallback = resolveOgImage(null, 'https://api.example.test', 'https://api.example.test/api/gatewav2/og-default.png');
-  assert.equal(fallback.url, 'https://api.example.test/api/gatewav2/og-default.png');
-  assert.equal(fallback.type, 'image/png');
+  const fallback = resolveOgImage(null, 'https://api.example.test');
+  assert.equal(fallback, null);
 });
 
 test('renderDefaultOgPng generates a valid 1200x630 PNG', () => {

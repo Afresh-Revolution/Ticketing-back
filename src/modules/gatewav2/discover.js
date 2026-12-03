@@ -433,11 +433,9 @@ export function shareHtml(event, canonicalUrl) {
   const apiBase = canonicalApiBase();
   const url = `${base}/event/${encodeURIComponent(event.id)}`;
   const canonical = canonicalUrl || `${apiBase}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
-  const defaultImage = process.env.GATEWAV_DEFAULT_OG_IMAGE || `${apiBase}/api/gatewav2/og-default.png`;
   const image = resolveOgImage(
     [event.imageUrl, ...(Array.isArray(event.imageUrls) ? event.imageUrls : [])],
     apiBase,
-    defaultImage,
   );
   const title = String(event.title || 'Gatewav event').slice(0, 180);
   const description = String(event.description || `Experience ${title} on Gatewav`).replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -456,7 +454,7 @@ export function shareHtml(event, canonicalUrl) {
       name: event.venue || event.location || event.citySlug || 'Venue',
       address: event.location || undefined,
     },
-    image: [image.url],
+    image: image ? [image.url] : undefined,
     description,
     offers: {
       '@type': 'Offer',
@@ -480,7 +478,7 @@ export function shareHtml(event, canonicalUrl) {
 </head>
 <body>
   <main>
-    <img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />
+    ${image ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />` : ''}
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(description)}</p>
     <p><a href="${escapeHtml(url)}">View event and tickets</a></p>

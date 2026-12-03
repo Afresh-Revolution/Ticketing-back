@@ -201,10 +201,9 @@ function isVideoAssetUrl(url) {
 
 /**
  * Resolves a publicly accessible 1200x630 HTTPS image URL for Open Graph / Twitter Cards
- * without cropping or distorting original artwork, falling back to Gatewav's default image.
+ * without cropping or distorting original artwork, or returns null when no event image exists.
  */
-export function resolveOgImage(candidates, apiOrigin, defaultImageUrl) {
-  const fallback = toPublicHttpsUrl(defaultImageUrl, apiOrigin) || 'https://ticketing-back.onrender.com/api/gatewav2/og-default.png';
+export function resolveOgImage(candidates, apiOrigin) {
   const list = Array.isArray(candidates) ? candidates : [candidates];
   for (const candidate of list) {
     const url = toPublicHttpsUrl(candidate, apiOrigin);
@@ -235,12 +234,25 @@ export function resolveOgImage(candidates, apiOrigin, defaultImageUrl) {
           : 'image/jpeg';
     return { url, type, width: 1200, height: 630 };
   }
-  return { url: fallback, type: 'image/png', width: 1200, height: 630 };
+  return null;
 }
 
 export function renderSocialMetaTags({ title, description, canonicalUrl, image, siteName = 'Gatewav' }) {
   const shortDesc = String(description || `Experience ${title} on ${siteName}`).replace(/\s+/g, ' ').trim().slice(0, 200);
   const ogTitle = `${title} · ${siteName}`;
+  const imageTags = image
+    ? [
+        `<meta property="og:image" content="${escapeHtml(image.url)}" />`,
+        `<meta property="og:image:secure_url" content="${escapeHtml(image.url)}" />`,
+        image.type ? `<meta property="og:image:type" content="${escapeHtml(image.type)}" />` : '',
+        `<meta property="og:image:width" content="${image.width || 1200}" />`,
+        `<meta property="og:image:height" content="${image.height || 630}" />`,
+        `<meta property="og:image:alt" content="${escapeHtml(title)} — ${escapeHtml(siteName)}" />`,
+        `<meta name="twitter:card" content="summary_large_image" />`,
+        `<meta name="twitter:image" content="${escapeHtml(image.url)}" />`,
+        `<meta name="twitter:image:alt" content="${escapeHtml(title)} — ${escapeHtml(siteName)}" />`,
+      ]
+    : [`<meta name="twitter:card" content="summary" />`];
   return [
     `<meta name="description" content="${escapeHtml(shortDesc)}" />`,
     `<meta property="og:site_name" content="${escapeHtml(siteName)}" />`,
@@ -249,28 +261,18 @@ export function renderSocialMetaTags({ title, description, canonicalUrl, image, 
     `<meta property="og:title" content="${escapeHtml(ogTitle)}" />`,
     `<meta property="og:description" content="${escapeHtml(shortDesc)}" />`,
     `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
-    `<meta property="og:image" content="${escapeHtml(image.url)}" />`,
-    `<meta property="og:image:secure_url" content="${escapeHtml(image.url)}" />`,
-    image.type ? `<meta property="og:image:type" content="${escapeHtml(image.type)}" />` : '',
-    `<meta property="og:image:width" content="${image.width || 1200}" />`,
-    `<meta property="og:image:height" content="${image.height || 630}" />`,
-    `<meta property="og:image:alt" content="${escapeHtml(title)} — ${escapeHtml(siteName)}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
+    ...imageTags,
     `<meta name="twitter:title" content="${escapeHtml(ogTitle)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(shortDesc)}" />`,
-    `<meta name="twitter:image" content="${escapeHtml(image.url)}" />`,
-    `<meta name="twitter:image:alt" content="${escapeHtml(title)} — ${escapeHtml(siteName)}" />`,
   ].filter(Boolean).join('\n  ');
 }
 
 export function renderMicrositeHtml({ event, microsite }, canonicalUrl, frontendUrl, apiOrigin = '') {
   const title = microsite.title || event.title || 'GateWav event';
   const description = String(microsite.description || event.description || `Experience ${title} on Gatewav`).replace(/\s+/g, ' ').trim().slice(0, 300);
-  const defaultImage = process.env.GATEWAV_DEFAULT_OG_IMAGE || `${(apiOrigin || 'https://ticketing-back.onrender.com').replace(/\/$/, '')}/api/gatewav2/og-default.png`;
   const image = resolveOgImage(
     [microsite.coverImage, event.imageUrl, ...(Array.isArray(event.imageUrls) ? event.imageUrls : [])],
     apiOrigin,
-    defaultImage,
   );
   const ticketUrl = `${frontendUrl}/#/event/${encodeURIComponent(event.id)}`;
   const faqs = Array.isArray(microsite.faqs) ? microsite.faqs : [];
@@ -288,7 +290,7 @@ export function renderMicrositeHtml({ event, microsite }, canonicalUrl, frontend
       name: event.venue || event.location || event.citySlug || 'Venue',
       address: event.location || undefined,
     },
-    image: [image.url],
+    image: image ? [image.url] : undefined,
     offers: {
       '@type': 'Offer',
       price: event.startingPrice ?? event.price ?? 0,
@@ -311,7 +313,7 @@ export function renderMicrositeHtml({ event, microsite }, canonicalUrl, frontend
 </head>
 <body>
   <main>
-    <img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />
+    ${image ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />` : ''}
     <h1>${escapeHtml(title)}</h1>
     ${event.date ? `<p>${escapeHtml(new Date(event.date).toLocaleString('en-NG', { timeZone: event.timezone || 'Africa/Lagos' }))}</p>` : ''}
     <p>${escapeHtml(event.venue || event.location || 'Venue details coming soon')}</p>
