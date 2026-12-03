@@ -5,13 +5,16 @@ import * as streamController from '../stream/stream.controller.js';
 import * as merchController from '../merch/merch.controller.js';
 import { authMiddleware } from '../../shared/middleware/authMiddleware.js';
 
+import { isEventMediaUpload } from '../../shared/services/cloudinary.service.js';
+
 const router = Router();
+const MAX_EVENT_MEDIA_BYTES = 100 * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype && file.mimetype.startsWith('image/')) return cb(null, true);
-    return cb(new Error('Only image files are allowed'));
+  limits: { fileSize: MAX_EVENT_MEDIA_BYTES }, // 100MB
+  fileFilter: (_req, file, cb) => {
+    if (isEventMediaUpload(file)) return cb(null, true);
+    return cb(new Error('Only image or video files are allowed'));
   },
 });
 

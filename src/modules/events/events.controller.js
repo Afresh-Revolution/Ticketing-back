@@ -2,6 +2,9 @@ import { query } from '../../shared/config/db.js';
 import {
   isCloudinaryConfigured,
   uploadImageBufferToCloudinary,
+  uploadVideoBufferToCloudinary,
+  isEventMediaUpload,
+  isVideoUpload,
 } from '../../shared/services/cloudinary.service.js';
 import { eventModel } from '../event/event.model.js';
 import * as merchModel from '../merch/merch.model.js';
@@ -130,26 +133,33 @@ export async function getEvent(req, res) {
   }
 }
 
-/** POST /api/events/upload-image – upload event image to Cloudinary */
+/** POST /api/events/upload-image – upload event image or video to Cloudinary */
 export async function uploadImage(req, res) {
   try {
     if (!isCloudinaryConfigured()) {
       return res.status(500).json({ error: 'Cloudinary is not configured on the server' });
     }
     if (!req.file) {
-      return res.status(400).json({ error: 'Image file is required' });
+      return res.status(400).json({ error: 'Media file is required' });
     }
-    if (!req.file.mimetype || !req.file.mimetype.startsWith('image/')) {
-      return res.status(400).json({ error: 'Only image files are allowed' });
+    if (!isEventMediaUpload(req.file)) {
+      return res.status(400).json({ error: 'Only image or video files are allowed' });
     }
-    const result = await uploadImageBufferToCloudinary(req.file.buffer);
+    const video = isVideoUpload(req.file);
+    if (!video && req.file.size > 10 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Image files must be 10 MB or smaller' });
+    }
+    const result = video
+      ? await uploadVideoBufferToCloudinary(req.file.buffer, { folder: 'ticketing/events' })
+      : await uploadImageBufferToCloudinary(req.file.buffer);
     return res.status(201).json({
       imageUrl: result.secure_url,
       publicId: result.public_id,
+      resourceType: video ? 'video' : 'image',
     });
   } catch (err) {
     console.error('uploadImage', err);
-    return res.status(500).json({ error: err.message || 'Image upload failed' });
+    return res.status(500).json({ error: err.message || 'Media upload failed' });
   }
 }
 

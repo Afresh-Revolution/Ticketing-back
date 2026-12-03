@@ -31,6 +31,29 @@ export function uploadImageBufferToCloudinary(buffer, opts = {}) {
   });
 }
 
+const VIDEO_EXTENSIONS = new Set([
+  'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'wmv', 'flv', '3gp', '3g2',
+  'ts', 'mts', 'm2ts', 'ogv', 'ogg', 'mpeg', 'mpg', 'vob', 'asf', 'rm', 'rmvb',
+]);
+
+export function isImageUpload(file) {
+  return Boolean(file?.mimetype && String(file.mimetype).toLowerCase().startsWith('image/'));
+}
+
+export function isVideoUpload(file) {
+  const mime = String(file?.mimetype || '').toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  if (!mime || mime === 'application/octet-stream') {
+    const ext = String(file?.originalname || '').split('.').pop()?.toLowerCase() || '';
+    return VIDEO_EXTENSIONS.has(ext);
+  }
+  return false;
+}
+
+export function isEventMediaUpload(file) {
+  return isImageUpload(file) || isVideoUpload(file);
+}
+
 export function uploadVideoBufferToCloudinary(buffer, opts = {}) {
   return new Promise((resolve, reject) => {
     const uploadStream = cloudinary.uploader.upload_stream(

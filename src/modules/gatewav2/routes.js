@@ -57,7 +57,7 @@ import {
   publicMicrositeBySlug,
   shareHtml,
 } from './discover.js';
-import { renderCountdownGraphicSvg } from './seoRules.js';
+import { renderCountdownGraphicSvg, renderDefaultOgPng } from './seoRules.js';
 import {
   acceptCircleInvite,
   acceptPlanInvite,
@@ -368,6 +368,10 @@ router.post('/events/:id/pulse/announcements/:announcementId/archive', writeLimi
   res.json(await archivePulseAnnouncement(req, req.params.id, req.params.announcementId));
 }));
 
+router.get('/og-default.png', publicLimit, (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.type('image/png').send(renderDefaultOgPng());
+});
 router.get('/events/:id/share', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
   if (!event) return res.status(404).type('html').send('<p>Event not found</p>');

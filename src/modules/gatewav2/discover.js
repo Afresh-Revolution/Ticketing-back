@@ -1,5 +1,5 @@
 import { lagosDateRange, eventInterval } from './discoveryRules.js';
-import { escapeHtml, jsonLdScript, renderMicrositeHtml } from './seoRules.js';
+import { escapeHtml, jsonLdScript, renderMicrositeHtml, renderSocialMetaTags, resolveOgImage } from './seoRules.js';
 import { query } from '../../shared/config/db.js';
 import { loadEvent } from './access.js';
 
@@ -421,16 +421,22 @@ export function canonicalApiBase() {
 }
 
 export function micrositeHtml(result, canonicalUrl) {
-  return renderMicrositeHtml(result, canonicalUrl, frontendBase());
+  return renderMicrositeHtml(result, canonicalUrl, frontendBase(), canonicalApiBase());
 }
 
 export function shareHtml(event, canonicalUrl) {
   const base = frontendBase();
+  const apiBase = canonicalApiBase();
   const url = `${base}/#/event/${encodeURIComponent(event.id)}`;
-  const canonical = canonicalUrl || `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
-  const image = `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/countdown.svg`;
-  const title = String(event.title || 'GateWav event').slice(0, 180);
-  const description = String(event.description || `${title} on GateWav`).slice(0, 180);
+  const canonical = canonicalUrl || `${apiBase}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
+  const defaultImage = process.env.GATEWAV_DEFAULT_OG_IMAGE || `${apiBase}/api/gatewav2/og-default.png`;
+  const image = resolveOgImage(
+    [event.imageUrl, ...(Array.isArray(event.imageUrls) ? event.imageUrls : [])],
+    apiBase,
+    defaultImage,
+  );
+  const title = String(event.title || 'Gatewav event').slice(0, 180);
+  const description = String(event.description || `Experience ${title} on Gatewav`).replace(/\s+/g, ' ').trim().slice(0, 200);
   const json = {
     '@context': 'https://schema.org',
     '@type': 'Event',
@@ -446,7 +452,7 @@ export function shareHtml(event, canonicalUrl) {
       name: event.venue || event.location || event.citySlug || 'Venue',
       address: event.location || undefined,
     },
-    image: image ? [image] : undefined,
+    image: [image.url],
     description,
     offers: {
       '@type': 'Offer',
@@ -463,22 +469,14 @@ export function shareHtml(event, canonicalUrl) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(title)} · GateWav</title>
+  <title>${escapeHtml(title)} · Gatewav</title>
   <link rel="canonical" href="${escapeHtml(canonical)}" />
-  <meta name="description" content="${escapeHtml(description)}" />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="${escapeHtml(title)}" />
-  <meta property="og:description" content="${escapeHtml(description)}" />
-  <meta property="og:url" content="${escapeHtml(canonical)}" />
-  <meta property="og:image" content="${escapeHtml(image)}" />
-  <meta property="og:image:type" content="image/svg+xml" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta name="twitter:card" content="summary_large_image" />
+  ${renderSocialMetaTags({ title, description, canonicalUrl: canonical, image })}
   <script type="application/ld+json">${jsonLdScript(json)}</script>
 </head>
 <body>
   <main>
+    <img src="${escapeHtml(image.url)}" alt="${escapeHtml(title)}" style="max-width:100%;height:auto" />
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(description)}</p>
     <p><a href="${escapeHtml(url)}">View event and tickets</a></p>

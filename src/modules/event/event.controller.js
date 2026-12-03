@@ -6,6 +6,9 @@ import {
   extractCloudinaryPublicId,
   isCloudinaryConfigured,
   uploadImageBufferToCloudinary,
+  uploadVideoBufferToCloudinary,
+  isEventMediaUpload,
+  isVideoUpload,
 } from '../../shared/services/cloudinary.service.js';
 import * as merchModel from '../merch/merch.model.js';
 
@@ -299,7 +302,7 @@ export async function toggleTrending(req, res, next) {
   }
 }
 
-/** POST /api/events/upload-image – Upload image file to Cloudinary. */
+/** POST /api/events/upload-image – Upload image or video file to Cloudinary. */
 export async function uploadImage(req, res, next) {
   try {
     if (!isCloudinaryConfigured()) {
@@ -309,17 +312,25 @@ export async function uploadImage(req, res, next) {
     }
 
     if (!req.file) {
-      return res.status(400).json({ error: 'Image file is required' });
+      return res.status(400).json({ error: 'Media file is required' });
     }
 
-    if (!req.file.mimetype || !req.file.mimetype.startsWith('image/')) {
-      return res.status(400).json({ error: 'Only image files are allowed' });
+    if (!isEventMediaUpload(req.file)) {
+      return res.status(400).json({ error: 'Only image or video files are allowed' });
     }
 
-    const result = await uploadImageBufferToCloudinary(req.file.buffer);
+    const video = isVideoUpload(req.file);
+    if (!video && req.file.size > 10 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Image files must be 10 MB or smaller' });
+    }
+
+    const result = video
+      ? await uploadVideoBufferToCloudinary(req.file.buffer, { folder: 'ticketing/events' })
+      : await uploadImageBufferToCloudinary(req.file.buffer);
     return res.status(201).json({
       imageUrl: result.secure_url,
       publicId: result.public_id,
+      resourceType: video ? 'video' : 'image',
     });
   } catch (e) {
     next(e);
