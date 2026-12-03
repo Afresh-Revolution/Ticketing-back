@@ -437,8 +437,26 @@ export function shareHtml(event, canonicalUrl) {
     [event.imageUrl, ...(Array.isArray(event.imageUrls) ? event.imageUrls : [])],
     apiBase,
   );
-  const title = String(event.title || 'Gatewav event').slice(0, 180);
-  const description = String(event.description || `Experience ${title} on Gatewav`).replace(/\s+/g, ' ').trim().slice(0, 200);
+  const rawTitle = String(event.title || 'Gatewav event').slice(0, 140);
+  const dateLabel = event.date && !Number.isNaN(new Date(event.date).getTime())
+    ? new Intl.DateTimeFormat('en-NG', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        timeZone: event.timezone || 'Africa/Lagos',
+      }).format(new Date(event.date))
+    : '';
+  const cityLabel = String(event.city || event.citySlug || '').trim();
+  const title = [rawTitle, [dateLabel, cityLabel].filter(Boolean).join(' · ')].filter(Boolean).join(' — ');
+  const priceNum = Number(event.startingPrice ?? event.price);
+  const priceLabel = event.purchasable === false
+    ? 'Unavailable'
+    : Number.isFinite(priceNum) && priceNum > 0
+      ? `Tickets from ₦${priceNum.toLocaleString('en-NG')}`
+      : 'Free entry';
+  const venueLabel = String(event.venue || event.location || '').trim();
+  const fallbackDesc = `🎟️ ${priceLabel}${venueLabel ? ` · ${venueLabel}` : ''}`;
+  const description = String(event.description || fallbackDesc).replace(/\s+/g, ' ').trim().slice(0, 200);
   const json = {
     '@context': 'https://schema.org',
     '@type': 'Event',

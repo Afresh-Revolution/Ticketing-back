@@ -98,12 +98,12 @@ test('shareHtml renders Open Graph and Twitter Card metadata with original cover
     availability: 'available',
   }, 'https://api.example.test/api/gatewav2/events/ev-99/share');
   assert.match(html, /property="og:site_name" content="Gatewav"/);
-  assert.match(html, /property="og:title" content="Jos Jazz Night · Gatewav"/);
+  assert.match(html, /property="og:title" content="Jos Jazz Night — [^"]* · Gatewav"/);
   assert.match(html, /property="og:description" content="Live jazz under the stars in Jos\."/);
   assert.match(html, /property="og:image" content="https:\/\/res\.cloudinary\.com\/demo\/image\/upload\/c_pad,w_1200,h_630,b_rgb:101522,f_jpg,q_auto\/v1\/jazz\.jpg"/);
   assert.match(html, /property="og:image:width" content="1200"/);
   assert.match(html, /property="og:image:height" content="630"/);
   assert.match(html, /name="twitter:card" content="summary_large_image"/);
-  assert.match(html, /name="twitter:title" content="Jos Jazz Night · Gatewav"/);
+  assert.match(html, /name="twitter:title" content="Jos Jazz Night — [^"]* · Gatewav"/);
   assert.match(html, /name="twitter:image" content="https:\/\/res\.cloudinary\.com\/demo\/image\/upload\/c_pad,w_1200,h_630,b_rgb:101522,f_jpg,q_auto\/v1\/jazz\.jpg"/);
 });
