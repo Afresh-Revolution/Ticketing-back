@@ -612,9 +612,9 @@ export async function patchAdminEvent(req, res) {
     if (!eventId) return res.status(400).json({ error: 'Event id is required' });
 
     const check = await query(
-      'SELECT "id", "createdBy" FROM "Event" WHERE "id"::text = $1',
+      'SELECT "id", "createdBy" FROM "Event" WHERE "id"::text = $1::text',
       [eventId]
-    ).catch(() => ({ rows: [] }));
+    );
     if (!check.rows?.length) return res.status(404).json({ error: 'Event not found' });
 
     const result = await query(
@@ -632,7 +632,7 @@ export async function patchAdminEvent(req, res) {
            "venue" = COALESCE($11, "venue"),
            "category" = COALESCE($12, "category"),
            "updatedAt" = NOW()
-       WHERE "id"::text = $13
+       WHERE "id"::text = $13::text
        RETURNING "id"`,
       [
         body.title ?? null,
@@ -649,12 +649,21 @@ export async function patchAdminEvent(req, res) {
         body.category ?? null,
         eventId,
       ]
-    ).catch(() => ({ rows: [] }));
+    );
 
     if (!result.rows?.length) return res.status(404).json({ error: 'Event not found' });
     // Keep ticket + discount-tier writes on the shared event model so admin fallback
     // updates stay consistent with POST/PATCH /api/events.
     const extra = {};
+    if (Array.isArray(body.imageUrls)) extra.imageUrls = body.imageUrls;
+    if (body.endDate !== undefined) extra.endDate = body.endDate;
+    if (body.endTime !== undefined) extra.endTime = body.endTime;
+    if (body.streamUrl !== undefined) extra.streamUrl = body.streamUrl;
+    if (body.streamProvider !== undefined) extra.streamProvider = body.streamProvider;
+    if (body.isRecurring !== undefined) extra.isRecurring = body.isRecurring;
+    if (body.recurrenceFrequency !== undefined) extra.recurrenceFrequency = body.recurrenceFrequency;
+    if (body.recurrenceWeekday !== undefined) extra.recurrenceWeekday = body.recurrenceWeekday;
+    if (body.recurrenceUntil !== undefined) extra.recurrenceUntil = body.recurrenceUntil;
     if (Array.isArray(body.ticketTypes)) {
       extra.ticketTypes = body.ticketTypes;
       extra.eventType = body.eventType;

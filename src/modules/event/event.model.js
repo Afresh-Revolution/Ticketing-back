@@ -330,14 +330,14 @@ export const eventModel = {
     return events;
   },
   async findById(id) {
-    const { rows } = await query('SELECT * FROM "Event" WHERE id = $1', [id]);
+    const { rows } = await query('SELECT * FROM "Event" WHERE id::text = $1::text', [String(id)]);
     const event = rowToEvent(rows[0]);
     if (!event) return null;
     
     // Fetch Ticket Types (pools) with sold count from paid orders
     const { rows: ticketTypeRows } = await query(
-      'SELECT * FROM "TicketType" WHERE "eventId" = $1 ORDER BY price ASC, name ASC',
-      [id],
+      'SELECT * FROM "TicketType" WHERE "eventId"::text = $1::text ORDER BY price ASC, name ASC',
+      [String(id)],
     );
     const ticketIds = ticketTypeRows.map(t => t.id);
     const discountsByTicketId = await loadDiscountTiers(ticketIds);
@@ -534,9 +534,9 @@ export const eventModel = {
       }
     }
     if (fields.length > 0) {
-      values.push(id);
+      values.push(String(id));
       await query(
-        `UPDATE "Event" SET ${fields.join(', ')} WHERE id = $${i}`,
+        `UPDATE "Event" SET ${fields.join(', ')} WHERE id::text = $${i}::text`,
         values
       );
     }

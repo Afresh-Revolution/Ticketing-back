@@ -250,7 +250,10 @@ export async function updateEvent(req, res) {
     const body = req.body || {};
     const eventId = req.params.id;
 
-    const eventRows = await query('SELECT "id", "createdBy" FROM "Event" WHERE "id" = $1', [eventId]).catch(() => ({ rows: [] }));
+    const eventRows = await query(
+      'SELECT "id", "createdBy" FROM "Event" WHERE "id"::text = $1::text',
+      [String(eventId)],
+    );
     if (!eventRows.rows?.length) return res.status(404).json({ error: 'Event not found' });
     const event = eventRows.rows[0];
     const createdBy = event.createdBy;
