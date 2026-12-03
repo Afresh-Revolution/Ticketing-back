@@ -1,3 +1,4 @@
+import {markWaviUnavailable} from './waviAvailability.js';
 // Provider boundary: core passes messages/tool definitions and receives calls,
 // structured data, usage and opaque continuation state. No provider SDK in core.
 export function getProvider(env=process.env){
@@ -14,7 +15,7 @@ export function getProvider(env=process.env){
     tools:tools.map(t=>({type:'function',name:t.name,description:t.description,parameters:t.parameters,strict:true})),
     text:{format:{type:'json_schema',name:'wavi_answer',strict:true,schema}}})
   });
-  if(!response.ok){await response.body?.cancel();throw Object.assign(new Error('WAVI provider is temporarily unavailable'),{code:`provider_${response.status}`});}
+  if(!response.ok){markWaviUnavailable(env);await response.body?.cancel();throw Object.assign(new Error('WAVI provider is temporarily unavailable'),{code:`provider_${response.status}`});}
   const data=await response.json();
   const usage={input:Number(data.usage?.input_tokens)||0,output:Number(data.usage?.output_tokens)||0};
   if(data.status!=='completed')throw Object.assign(new Error('WAVI could not complete this response'),{code:'incomplete',usage});

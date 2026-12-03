@@ -6,6 +6,7 @@ import {createRateLimit} from '../../shared/middleware/security.js';
 import {searchEvents} from '../gatewav2/discover.js';
 import {assertManager} from '../gatewav2/access.js';
 import {getProvider} from './waviProvider.js';
+import {checkWaviAvailability} from './waviAvailability.js';
 import {generateQuizDraft,runWavi} from './waviCore.js';
 import {validateQuiz} from '../play/playRules.js';
 const router=express.Router();
@@ -21,7 +22,7 @@ export const waviServices={
  async search(args){const result=await searchEvents({...args,page:1,pageSize:25});return{events:result.events.map(card),total:result.total};},
  async event(id){const result=await searchEvents({ids:id,page:1,pageSize:1});return result.events[0]?card(result.events[0]):null;}
 };
-router.get('/status',(_req,res)=>res.json({enabled:enabled(),playDraftGenerationEnabled:playDraftsEnabled(),capabilities:['event_discovery','watchlist_controls','organizer_event_summary',...(playDraftsEnabled()?['organizer_quiz_drafts']:[])],retentionDays:7}));
+router.get('/status',wrap(async(_req,res)=>{const creditsAvailable=await checkWaviAvailability();res.json({enabled:enabled()&&creditsAvailable,creditsAvailable,playDraftGenerationEnabled:playDraftsEnabled()&&creditsAvailable,capabilities:creditsAvailable?['event_discovery','watchlist_controls','organizer_event_summary',...(playDraftsEnabled()?['organizer_quiz_drafts']:[])]:[],retentionDays:7});}));
 router.use(requireAuth,createRateLimit({windowMs:60000,max:12,message:'Please wait a moment before sending another WAVI message.'}));
 export async function organizerEventSummary(req,eventId){
  const {event}=await assertManager(req,eventId);
