@@ -1,0 +1,5 @@
+BEGIN;
+ALTER TABLE event_reminders ADD COLUMN IF NOT EXISTS notify_price BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE event_reminders ADD COLUMN IF NOT EXISTS notify_availability BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE event_reminders ADD COLUMN IF NOT EXISTS notify_sales BOOLEAN NOT NULL DEFAULT false;
+COMMIT;

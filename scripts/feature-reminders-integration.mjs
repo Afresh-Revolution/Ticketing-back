@@ -9,10 +9,10 @@ try{await transaction(async()=>{
  const event=(await query('SELECT id FROM "Event" LIMIT 1')).rows[0];assert.ok(event);
  const user=(await query(`SELECT id FROM "User" WHERE id~'^[1-9][0-9]{0,8}$' LIMIT 1`)).rows[0];assert.ok(user);
  await query(`UPDATE "Event" SET date=CURRENT_DATE+30,"endDate"=NULL,"startTime"='18:00',"endTime"='23:00',timezone='Africa/Lagos',"isPublished"=true,"listingStatus"='published',"isRecurring"=false WHERE id=$1`,[event.id]);
- const req={userId:user.id,params:{eventId:event.id},body:{leadMinutes:60,pushEnabled:false,notifyChanges:true}};
+ const req={userId:user.id,params:{eventId:event.id},body:{leadMinutes:60,pushEnabled:false,notifyChanges:true,notifyPrice:true,notifyAvailability:true,notifySales:true}};
  assert.equal((await invoke('/events/:eventId','put',req)).statusCode,200);
  assert.equal((await invoke('/events/:eventId','put',req)).statusCode,200);
- const rows=(await query('SELECT * FROM event_reminders WHERE user_id=$1 AND event_id=$2',[user.id,event.id])).rows;assert.equal(rows.length,1);const reminder=rows[0];
+ const rows=(await query('SELECT * FROM event_reminders WHERE user_id=$1 AND event_id=$2',[user.id,event.id])).rows;assert.equal(rows.length,1);const reminder=rows[0];assert.equal(reminder.notify_price,true);assert.equal(reminder.notify_availability,true);assert.equal(reminder.notify_sales,true);
  await invoke('/preferences','put',{userId:user.id,body:{reminders:true,quiet_start:null,quiet_end:null,timezone:'Africa/Lagos'}});
  const initial=await loadLifecycle(event.id);const now=new Date(Date.parse(initial.data.startsAt)-30*60000);
  await processEventReminder(reminder.id,now);await processEventReminder(reminder.id,now);

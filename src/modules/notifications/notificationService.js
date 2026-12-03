@@ -14,13 +14,14 @@ export async function processEventReminder(id,now=new Date()){
   if(prefs.reminders!==false){
    const deliverAt=allowedDeliveryTime(now,prefs);
    for(const action of decision.actions){
+    if(action.expiresAt&&deliverAt>=new Date(action.expiresAt))continue;
     if(action.kind==='event_reminder'&&deliverAt>=new Date(result.data.startsAt))continue;
     await query(`INSERT INTO notification_deliveries(id,user_id,event_id,reminder_id,dedupe_key,kind,title,body,available_at,push_next_at,push_status,source_start)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11) ON CONFLICT(dedupe_key) DO NOTHING`,
      [createId(),reminder.user_id,reminder.event_id,id,`${id}:${action.kind}:${action.version}`,action.kind,String(result.event.title).slice(0,200),action.text,deliverAt,reminder.push_enabled?'queued':'not_requested',result.data.startsAt]);
    }
   }
-  await query(`UPDATE event_reminders SET snapshot=$2::jsonb,status=$3,next_check_at=$4::timestamptz+interval '5 minutes',updated_at=now() WHERE id=$1`,[id,JSON.stringify({startsAt:result.data.startsAt,status:result.data.status}),decision.complete?'completed':'active',now]);
+  await query(`UPDATE event_reminders SET snapshot=$2::jsonb,status=$3,next_check_at=$4::timestamptz+interval '5 minutes',updated_at=now() WHERE id=$1`,[id,JSON.stringify({startsAt:result.data.startsAt,status:result.data.status,minPrice:result.data.minPrice,purchasable:result.data.purchasable}),decision.complete?'completed':'active',now]);
  });
 }
 

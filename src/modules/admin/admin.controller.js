@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import {
   query,
+  transaction,
   createId,
   getPool,
   ensureTableIdDefault,
@@ -15,7 +16,6 @@ import {
   sendWithdrawalRequestEmail,
   sendWithdrawalApprovedEmail,
   sendWithdrawalRejectedEmail,
-  sendManualWithdrawalPayoutEmail,
 } from '../../shared/services/email.service.js';
 import {
   buildTicketEmailPayload,
@@ -27,9 +27,11 @@ import {
   isPaystackConfigured,
   createTransferRecipient,
   initiateTransfer,
+  verifyTransfer,
   generateWithdrawalTransferReference,
   listBanks as paystackListBanks,
 } from '../../shared/services/paystack.service.js';
+import { statusForTransfer } from '../promotions/payoutRules.js';
 import { paymentDecisionCopy, sendPushToEmail } from '../../shared/services/push.service.js';
 import { uploadVideoBufferToCloudinary, deleteVideoFromCloudinary, isCloudinaryConfigured } from '../../shared/services/cloudinary.service.js';
 import { listLandingVideos, createLandingVideo, updateLandingVideo, deleteLandingVideo } from '../landing/videos/videos.model.js';
@@ -1653,23 +1655,8 @@ async function resolvePaystackRecipient(userId, bank) {
 async function executeWithdrawalPayout(withdrawal) {
   const netAmount = withdrawalNetAmount(withdrawal);
   const amountKobo = Math.round(netAmount * 100);
-  const manualReference = `manual-${String(withdrawal.id)}`;
-
-  if (amountKobo < 100) {
-    return {
-      method: 'manual',
-      reference: manualReference,
-      reason: 'Withdrawal amount must be at least ₦1',
-    };
-  }
-
-  if (!isPaystackConfigured()) {
-    return {
-      method: 'manual',
-      reference: manualReference,
-      reason: 'PAYSTACK_SECRET_KEY is not configured',
-    };
-  }
+  if (amountKobo < 100) throw Object.assign(new Error('Withdrawal amount must be at least ₦1'), { statusCode: 400 });
+  if (!isPaystackConfigured()) throw Object.assign(new Error('Paystack is not configured; withdrawal remains pending.'), { statusCode: 503 });
 
   try {
     const userId = withdrawal.userId ?? withdrawal.adminId;
@@ -1680,52 +1667,39 @@ async function executeWithdrawalPayout(withdrawal) {
       bankName: withdrawal.bankName,
     });
     const reference = generateWithdrawalTransferReference(withdrawal.id);
-    const transfer = await initiateTransfer({
-      amountKobo,
-      recipientCode,
-      reference,
-      reason: `Gatewav withdrawal – ${withdrawal.event_title || 'event'}`,
-    });
-    const paystackRef =
-      transfer?.reference ||
-      transfer?.transfer_code ||
-      transfer?.id ||
-      reference;
-    return { method: 'paystack', reference: String(paystackRef) };
-  } catch (err) {
-    console.error('[withdraw] Paystack transfer failed, using manual fallback:', err.message);
+    let transfer;
+    try {
+      transfer = await verifyTransfer(withdrawal.paystackReference || reference);
+    } catch (error) {
+      if (error.statusCode !== 404) throw error;
+      if (withdrawal.paystackReference && withdrawal.paystackReference !== reference) {
+        throw new Error('Stored payout reference is not verifiable; reconcile it with Paystack before retrying.');
+      }
+      await initiateTransfer({
+        amountKobo,
+        recipientCode,
+        reference,
+        reason: `Gatewav withdrawal – ${withdrawal.event_title || 'event'}`,
+      });
+      try {
+        transfer = await verifyTransfer(reference);
+      } catch (verificationError) {
+        if (verificationError.statusCode !== 404) throw verificationError;
+        transfer = { status: 'pending' };
+      }
+    }
     return {
-      method: 'manual',
-      reference: manualReference,
-      reason: err.message || 'Paystack transfer failed',
+      method: 'paystack',
+      reference,
+      status: statusForTransfer(transfer?.status || transfer?.transfer_status),
     };
+  } catch (err) {
+    console.error('[withdraw] Paystack transfer was not confirmed:', err.message);
+    throw Object.assign(
+      new Error('Transfer was not confirmed. Reconcile this withdrawal reference with Paystack before retrying; no manual payout was authorized.'),
+      { statusCode: 503 },
+    );
   }
-}
-
-async function notifyManualWithdrawalPayout(withdrawal, reason) {
-  const admins = await query(
-    `SELECT email FROM "User" WHERE role = 'superadmin' AND email IS NOT NULL`
-  ).catch(() => ({ rows: [] }));
-  const emails = new Set(
-    (admins.rows || []).map((r) => String(r.email || '').trim()).filter(Boolean)
-  );
-  emails.add(WITHDRAWAL_REQUEST_NOTIFY_EMAIL);
-  const netAmount = withdrawalNetAmount(withdrawal);
-  await Promise.all(
-    [...emails].map((to) =>
-      sendManualWithdrawalPayoutEmail({
-        to,
-        adminName: withdrawal.admin_name,
-        adminEmail: withdrawal.admin_email,
-        eventTitle: withdrawal.event_title,
-        netAmount,
-        bankName: withdrawal.bankName,
-        accountName: withdrawal.accountName,
-        accountNumber: withdrawal.accountNumber,
-        reason,
-      }).catch((err) => console.error('[withdraw] manual payout email failed', to, err.message))
-    )
-  );
 }
 
 async function upsertBankAccountForUser(userId, bank) {
@@ -1834,34 +1808,8 @@ function effectiveCompletedWithdrawnGross(completedRows) {
 
 /** Paid revenue + sold ticket count for an event (paid and pending sales count as sold). */
 async function getEventWithdrawalMetrics(eventId) {
-  const result = await query(
-    `SELECT
-       COALESCE(SUM(CASE WHEN src = 'paid' THEN amount ELSE 0 END), 0) AS gross_paid,
-       COALESCE(SUM(CASE WHEN src IN ('paid', 'pending') THEN amount ELSE 0 END), 0) AS gross_all,
-       COALESCE(SUM(tickets), 0) AS tickets_sold
-     FROM (
-       SELECT
-         CASE WHEN o."status" = 'paid' THEN 'paid' WHEN o."status" = 'pending' THEN 'pending' END AS src,
-         o."totalAmount" AS amount,
-         COALESCE((SELECT SUM(oi.quantity)::int FROM "OrderItem" oi WHERE oi."orderId"::text = o.id::text), 1) AS tickets
-       FROM "Order" o
-       WHERE o."eventId"::text = $1::text AND o."status" IN ('paid', 'pending')
-       UNION ALL
-       SELECT
-         CASE WHEN w."status" = 'paid' THEN 'paid' WHEN w."status" = 'pending' THEN 'pending' END AS src,
-         w.amount AS amount,
-         COALESCE(w."quantity", 1) AS tickets
-       FROM "WalkInSale" w
-       WHERE w."eventId"::text = $1::text AND w."status" IN ('paid', 'pending')
-     ) sales`,
-    [String(eventId)]
-  ).catch(() => ({ rows: [{ gross_paid: 0, gross_all: 0, tickets_sold: 0 }] }));
-  const row = result.rows?.[0] || {};
-  const grossPaid = Number(row.gross_paid) || 0;
-  const grossAll = Number(row.gross_all) || 0;
-  const ticketsSold = Number(row.tickets_sold) || 0;
-  const gross = grossPaid; // Unpaid orders are never withdrawable revenue.
-  return { gross, ticketsSold };
+  const result=await query(`SELECT gross,tickets_sold FROM (${EVENT_SALES_BY_EVENT_SQL}) sales WHERE "eventId"::text=$1`,[String(eventId)]);
+  return {gross:Number(result.rows[0]?.gross)||0,ticketsSold:Number(result.rows[0]?.tickets_sold)||0};
 }
 
 let withdrawalUserColsCache = null;
@@ -1967,23 +1915,21 @@ async function buildWithdrawalInsert({ userId, eventId, gross, platformFee, netA
 
 async function insertWithdrawalRequest({ userId, eventId, gross, platformFee, netAmount, bank }) {
   await ensureWithdrawalSchema();
-  const { sql, params } = await buildWithdrawalInsert({
-    userId,
-    eventId,
-    gross,
-    platformFee,
-    netAmount,
-    bank,
+  return transaction(async()=>{
+    await query("SELECT pg_advisory_xact_lock(hashtext('withdrawal-event:'||$1))",[String(eventId)]);
+    const pending=await query(`SELECT id FROM "Withdrawal" WHERE "eventId"::text=$1 AND status='pending' LIMIT 1`,[String(eventId)]);
+    if(pending.rows.length)throw Object.assign(new Error('A withdrawal request is already pending for this event'),{statusCode:409});
+    const event=(await query('SELECT id,"createdBy","listingStatus" FROM "Event" WHERE id::text=$1',[String(eventId)])).rows[0];
+    const completed=(await query(`SELECT "grossAmount","netAmount",amount FROM "Withdrawal" WHERE "eventId"::text=$1 AND status='completed'`,[String(eventId)])).rows;
+    const metrics=await getEventWithdrawalMetrics(eventId);
+    const quote=await eventPlatformFee(eventId,gross);
+    const error=withdrawalReviewError({event,withdrawal:{userId,grossAmount:gross,platformFee,netAmount},availableGross:eventRemainingGross(metrics.gross,effectiveCompletedWithdrawnGross(completed)),quote});
+    if(error)throw Object.assign(new Error(error),{statusCode:409});
+    const {sql,params}=await buildWithdrawalInsert({userId,eventId,gross,platformFee,netAmount,bank});
+    const result=await query(sql,params);
+    if(!result.rows?.length)throw new Error('Failed to insert withdrawal request');
+    return result.rows[0];
   });
-  try {
-    const result = await query(sql, params);
-    if (result.rows?.length) return result.rows[0];
-  } catch (err) {
-    console.error('insertWithdrawalRequest failed:', err.message, sql);
-    err.friendlyMessage = friendlyDbError(err);
-    throw err;
-  }
-  throw new Error('Failed to insert withdrawal request');
 }
 
 function withdrawalNetAmount(w) {
@@ -2076,30 +2022,10 @@ async function patchWithdrawalStatus(row, { newStatus, reviewerId, paystackRefer
   if (byName.reviewedAt) sets.push('"reviewedAt" = NOW()');
   if (byName.updatedAt) sets.push('"updatedAt" = NOW()');
 
-  const idKey = row.id != null ? String(row.id) : null;
-  const eventKey = row.eventId != null ? String(row.eventId) : null;
-
-  if (idKey != null) {
-    params.push(idKey);
-    const sql = `UPDATE "Withdrawal" SET ${sets.join(', ')} WHERE id::text = $${n}::text RETURNING *`;
-    const result = await query(sql, params).catch((err) => {
-      console.error('patchWithdrawalStatus by id', err.message);
-      return { rows: [] };
-    });
-    if (result.rows?.length) return result.rows[0];
-  }
-
-  if (eventKey != null) {
-    const paramsEv = [...params.slice(0, -1), eventKey];
-    const sql = `UPDATE "Withdrawal" SET ${sets.join(', ')} WHERE "eventId"::text = $${n}::text AND "status" = 'pending' RETURNING *`;
-    const result = await query(sql, paramsEv).catch((err) => {
-      console.error('patchWithdrawalStatus by eventId', err.message);
-      return { rows: [] };
-    });
-    if (result.rows?.length) return result.rows[0];
-  }
-
-  return null;
+  if(row.id==null)throw new Error('Withdrawal ID required for review');
+  params.push(String(row.id));
+  const result=await query(`UPDATE "Withdrawal" SET ${sets.join(', ')} WHERE id::text=$${n}::text AND status='pending' RETURNING *`,params);
+  return result.rows[0]||null;
 }
 
 async function fetchPendingWithdrawalRequests() {
@@ -2409,7 +2335,7 @@ export async function createWithdrawal(req, res) {
     const effectiveWithdrawnGross = effectiveCompletedWithdrawnGross(completedRows);
 
     const { gross: eventGrossPaid, ticketsSold } = await getEventWithdrawalMetrics(eventId);
-    if (ticketsSold <= 0) {
+    if (ticketsSold <= 0 && eventGrossPaid <= 0) {
       return res.status(400).json({ error: 'No sold tickets for this event yet' });
     }
 
@@ -2442,7 +2368,7 @@ export async function createWithdrawal(req, res) {
       });
     } catch (err) {
       console.error('createWithdrawal insert', err);
-      return res.status(500).json({
+      return res.status(err.statusCode || 500).json({
         error: err.friendlyMessage || friendlyDbError(err) || 'Failed to create withdrawal request',
       });
     }
@@ -2469,7 +2395,7 @@ export async function createWithdrawal(req, res) {
       },
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Failed' });
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed' });
   }
 }
 
@@ -2487,14 +2413,18 @@ export async function reviewWithdrawal(req, res) {
       return res.status(400).json({ error: 'action must be approve or disapprove' });
     }
 
-    const reviewerId = getUserId(req);
-    const w = await findWithdrawalForReview(withdrawalId);
-    if (!w) return res.status(404).json({ error: 'Withdrawal request not found' });
+    const reviewerId=getUserId(req);
+    const {w,payout,updatedRow}=await transaction(async()=>{
+    const initial=await findWithdrawalForReview(withdrawalId);
+    if(!initial)throw Object.assign(new Error('Withdrawal request not found'),{statusCode:404});
+    await query("SELECT pg_advisory_xact_lock(hashtext('withdrawal-event:'||$1))",[String(initial.eventId)]);
+    const w=await fetchWithdrawalWithDetails('w.id::text = $1::text',[String(initial.id)]);
+    if (!w) throw Object.assign(new Error('Withdrawal request not found'),{statusCode:404});
     if (w.status !== 'pending') {
-      return res.status(409).json({ error: `Request is already ${w.status}` });
+      throw Object.assign(new Error(`Request is already ${w.status}`),{statusCode:409});
     }
 
-    const newStatus = action === 'approve' ? 'completed' : 'rejected';
+    let newStatus = action === 'approve' ? 'pending' : 'rejected';
     let payout = { method: null, reference: null, reason: null };
     if (action === 'approve') {
       const event = (await query('SELECT id,"createdBy","listingStatus" FROM "Event" WHERE id::text=$1',[String(w.eventId)])).rows[0];
@@ -2502,8 +2432,9 @@ export async function reviewWithdrawal(req, res) {
       const metrics = await getEventWithdrawalMetrics(w.eventId);
       const quote = await eventPlatformFee(w.eventId, w.grossAmount);
       const reviewError = withdrawalReviewError({event,withdrawal:w,availableGross:eventRemainingGross(metrics.gross,effectiveCompletedWithdrawnGross(completed)),quote});
-      if(reviewError)return res.status(409).json({error:reviewError});
+      if(reviewError)throw Object.assign(new Error(reviewError),{statusCode:409});
       payout = await executeWithdrawalPayout(w);
+      newStatus = payout.status;
     }
 
     const updatedRow = await patchWithdrawalStatus(w, {
@@ -2512,7 +2443,10 @@ export async function reviewWithdrawal(req, res) {
       paystackReference: payout.reference,
       payoutMethod: payout.method,
     });
-    if (!updatedRow) return res.status(500).json({ error: 'Failed to update withdrawal' });
+    if (!updatedRow) throw new Error('Failed to update withdrawal');
+    return {w,payout,updatedRow};
+
+    });
 
     const mapped = mapWithdrawalRow(updatedRow, {
       admin_name: w.admin_name,
@@ -2520,7 +2454,7 @@ export async function reviewWithdrawal(req, res) {
       event_title: w.event_title,
     });
 
-    if (action === 'approve' && w.admin_email) {
+    if (action === 'approve' && updatedRow.status === 'completed' && w.admin_email) {
       await sendWithdrawalApprovedEmail({
         to: w.admin_email,
         adminName: w.admin_name,
@@ -2528,13 +2462,9 @@ export async function reviewWithdrawal(req, res) {
         netAmount: withdrawalNetAmount(w),
         bankName: w.bankName,
         accountNumber: w.accountNumber,
-        isManualPayout: payout.method === 'manual',
+        isManualPayout: false,
       }).catch((err) => console.error('[withdraw] approval email failed', err.message));
-
-      if (payout.method === 'manual') {
-        await notifyManualWithdrawalPayout(w, payout.reason);
-      }
-    } else if (action === 'disapprove' && w.admin_email) {
+    } else if ((action === 'disapprove' || updatedRow.status === 'rejected') && w.admin_email) {
       await sendWithdrawalRejectedEmail({
         to: w.admin_email,
         adminName: w.admin_name,
@@ -2545,15 +2475,18 @@ export async function reviewWithdrawal(req, res) {
     return res.json({
       message:
         action === 'approve'
-          ? payout.method === 'paystack'
-            ? 'Withdrawal approved and payout sent via Paystack'
-            : 'Withdrawal approved — complete payout manually (Paystack unavailable)'
+          ? updatedRow.status === 'completed'
+            ? 'Withdrawal transfer confirmed and reconciled with Paystack'
+            : updatedRow.status === 'rejected'
+              ? 'Paystack reports that the transfer failed or was reversed; submit a fresh request after review'
+              : 'Paystack transfer is still processing; the withdrawal remains pending reconciliation'
           : 'Withdrawal disapproved',
       withdrawal: mapped,
       payoutMethod: payout.method,
+      payoutStatus: payout.status || null,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Failed' });
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed' });
   }
 }
 

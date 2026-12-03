@@ -72,6 +72,8 @@ async function getValidCoupon(eventId, code) {
        c."usedCount",
        c."isActive",
        c."expiresAt",
+       c."eligibleUserId",
+       c."playRewardClaimId",
        (SELECT COUNT(*)::int
         FROM "Order" o
         WHERE o."couponId" IS NOT NULL AND o."couponId"::text = c.id::text) AS "liveUsedCount"
@@ -85,6 +87,8 @@ async function getValidCoupon(eventId, code) {
   });
   const coupon = result.rows?.[0];
   if (!coupon) return null;
+  if (coupon.playRewardClaimId) return null;
+  if (coupon.eligibleUserId != null) return null;
   if (!coupon.isActive) return null;
   if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now())
     return null;

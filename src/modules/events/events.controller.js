@@ -5,6 +5,7 @@ import {
 } from '../../shared/services/cloudinary.service.js';
 import { eventModel } from '../event/event.model.js';
 import * as merchModel from '../merch/merch.model.js';
+import { loadLifecycleBatch } from '../gatewav2/lifecycleRoute.js';
 
 async function saveEventMerch(eventId, merch) {
   if (!Array.isArray(merch)) return;
@@ -64,6 +65,14 @@ export async function listEvents(req, res) {
        LIMIT $1`,
       [take]
     ).catch(() => ({ rows: [] }));
+    let lifecycleById = {};
+    if (result.rows?.length) {
+      try {
+        lifecycleById = await loadLifecycleBatch(result.rows.map((row) => row.id));
+      } catch (err) {
+        console.error('[events] lifecycle summary:', err.message);
+      }
+    }
     const list = (result.rows || []).map((row) => {
       let imageUrls = [];
       if (Array.isArray(row.imageUrls)) imageUrls = row.imageUrls;
@@ -93,6 +102,7 @@ export async function listEvents(req, res) {
       eventType: row.eventType ?? 'in-person',
       isLive: Boolean(row.isLive),
       ticketsSold: Number(row.ticketsSold) || 0,
+      lifecycle: lifecycleById[String(row.id)] || null,
     };
     });
     return res.json(list);

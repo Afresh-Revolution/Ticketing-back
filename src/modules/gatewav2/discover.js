@@ -1,4 +1,5 @@
 import { lagosDateRange, eventInterval } from './discoveryRules.js';
+import { escapeHtml, jsonLdScript, renderMicrositeHtml } from './seoRules.js';
 import { query } from '../../shared/config/db.js';
 import { loadEvent } from './access.js';
 
@@ -385,16 +386,51 @@ export async function publicEventDetail(eventId) {
   };
 }
 
-export function frontendBase() {
-  return (process.env.FRONTEND_URL || 'https://gatewav.com').replace(/\/$/, '');
+export async function publicMicrositeBySlug(slug) {
+  const result = await query(
+    `SELECT "eventId", slug, title, description, "coverImage", "themeColor", faqs
+     FROM "EventMicrosite" WHERE slug = $1 LIMIT 1`,
+    [String(slug)],
+  );
+  const microsite = result.rows?.[0];
+  if (!microsite) return null;
+  const event = await publicEventDetail(microsite.eventId);
+  if (!event) return null;
+  return { event, microsite };
 }
 
-export function shareHtml(event) {
+export async function listPublicMicrositeSlugs() {
+  const result = await query(
+    `SELECT m.slug
+     FROM "EventMicrosite" m
+     JOIN "Event" e ON e.id::text = m."eventId"
+     WHERE e."isPublished" IS TRUE
+       AND COALESCE(e."listingStatus", 'published') NOT IN ('cancelled', 'draft', 'unpublished')
+       AND COALESCE(to_jsonb(e)->>'visibility', 'public') NOT IN ('private', 'invite_only', 'circle')
+     ORDER BY m.slug`,
+  );
+  return (result.rows || []).map((row) => row.slug);
+}
+
+export function frontendBase() {
+  return (process.env.FRONTEND_BASE_URL || process.env.FRONTEND_URL || 'https://gatewav.com').replace(/\/$/, '');
+}
+
+export function canonicalApiBase() {
+  return (process.env.PUBLIC_API_ORIGIN || 'https://ticketing-back.onrender.com').replace(/\/$/, '');
+}
+
+export function micrositeHtml(result, canonicalUrl) {
+  return renderMicrositeHtml(result, canonicalUrl, frontendBase());
+}
+
+export function shareHtml(event, canonicalUrl) {
   const base = frontendBase();
   const url = `${base}/#/event/${encodeURIComponent(event.id)}`;
-  const title = String(event.title || 'GateWav event').replace(/[<>&]/g, '');
-  const description = String(event.description || `${title} on GateWav`).slice(0, 180).replace(/[<>&]/g, '');
-  const image = event.imageUrl || `${base}/og-image.png`;
+  const canonical = canonicalUrl || `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
+  const image = `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/countdown.svg`;
+  const title = String(event.title || 'GateWav event').slice(0, 180);
+  const description = String(event.description || `${title} on GateWav`).slice(0, 180);
   const json = {
     '@context': 'https://schema.org',
     '@type': 'Event',
@@ -427,21 +463,27 @@ export function shareHtml(event) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${title} · GateWav</title>
-  <link rel="canonical" href="${url}" />
-  <meta name="description" content="${description}" />
+  <title>${escapeHtml(title)} · GateWav</title>
+  <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <meta name="description" content="${escapeHtml(description)}" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="${title}" />
-  <meta property="og:description" content="${description}" />
-  <meta property="og:url" content="${url}" />
-  <meta property="og:image" content="${image}" />
+  <meta property="og:title" content="${escapeHtml(title)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:url" content="${escapeHtml(canonical)}" />
+  <meta property="og:image" content="${escapeHtml(image)}" />
+  <meta property="og:image:type" content="image/svg+xml" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <script type="application/ld+json">${JSON.stringify(json)}</script>
-  <meta http-equiv="refresh" content="0;url=${url}" />
+  <script type="application/ld+json">${jsonLdScript(json)}</script>
 </head>
 <body>
-  <p><a href="${url}">${title}</a></p>
-  <p>Open in the GateWav app with gatewav://event/${event.id} or continue on the web. No account is required to view this listing.</p>
+  <main>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(description)}</p>
+    <p><a href="${escapeHtml(url)}">View event and tickets</a></p>
+    <p>No account is required to view this public listing.</p>
+  </main>
 </body>
 </html>`;
 }

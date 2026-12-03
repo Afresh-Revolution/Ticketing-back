@@ -33,5 +33,6 @@ export function lifecycle(event,tiers=[],now=new Date(),session=null){
  else if(tiers.length&&!available.length)status='sales_closed';
  else if(available.length){status=capacity>0&&remaining/capacity<=0.1?'almost_sold_out':'tickets_available';if(start&&start-now<=3600000)status='starting_soon';}
  const terminal=['cancelled','postponed','completed'].includes(status);
- return {serverNow:now.toISOString(),timezone:zone,status,startsAt:start?.toISOString()||null,endsAt:end?.toISOString()||null,remaining,capacity,milestones:terminal?[]:milestones,next:terminal?null:milestones[0]||null};
+ const prices=available.filter(t=>t.price!=null&&Number.isFinite(Number(t.price))&&Number(t.price)>=0).map(t=>Number(t.price));
+ return {minPrice:prices.length?Math.min(...prices):null,purchasable:!terminal&&available.length>0,serverNow:now.toISOString(),timezone:zone,status,startsAt:start?.toISOString()||null,endsAt:end?.toISOString()||null,remaining,capacity,milestones:terminal?[]:milestones,next:terminal?null:milestones[0]||null};
 }

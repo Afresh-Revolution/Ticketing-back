@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { reviewEligibility } from './reviewRules.js';
-import { query, createId, getPool } from '../../shared/config/db.js';
+import { passportAchievements } from './passportRules.js';
+import { normalizeSocialEntity as normalizeSocialEntityName } from './socialGraphRules.js';
+import { rankRecommendations } from './recommendationRules.js';
+import { query, createId, getPool, transaction } from '../../shared/config/db.js';
 import { sendPushToEmail } from '../../shared/services/push.service.js';
 import { httpError, userIdOf, isSuper, audit, loadEvent, requireFlag } from './access.js';
 import { eventsByIds, searchEvents } from './discover.js';
@@ -100,6 +103,42 @@ export async function listFollows(req) {
   const result = await query(
     `SELECT "organizerName", "organizerUserId", "notifyNextEvent", "createdAt"
      FROM "OrganizerFollow" WHERE "userId" = $1 ORDER BY "createdAt" DESC`,
+    [userId],
+  );
+  return result.rows || [];
+}
+
+export function normalizeSocialEntity(entityType, entityName) {
+  const entity = normalizeSocialEntityName(entityType, entityName);
+  if (!entity) throw httpError(400, 'A valid follow type and entity name are required');
+  return entity;
+}
+
+export async function followSocialEntity(req, body, on) {
+  const userId = requireUser(req);
+  const entity = normalizeSocialEntity(body.entityType, body.entityName);
+  if (!on) {
+    await query(
+      `DELETE FROM "SocialFollow" WHERE "userId" = $1 AND "entityType" = $2 AND "entityKey" = $3`,
+      [userId, entity.entityType, entity.entityKey],
+    );
+    return { following: false };
+  }
+  await query(
+    `INSERT INTO "SocialFollow" (id, "userId", "entityType", "entityKey", "entityName")
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT ("userId", "entityType", "entityKey")
+     DO UPDATE SET "entityName" = EXCLUDED."entityName"`,
+    [createId(), userId, entity.entityType, entity.entityKey, entity.entityName],
+  );
+  return { following: true, ...entity };
+}
+
+export async function listSocialFollows(req) {
+  const userId = requireUser(req);
+  const result = await query(
+    `SELECT "entityType", "entityKey", "entityName", "createdAt"
+     FROM "SocialFollow" WHERE "userId" = $1 ORDER BY "createdAt" DESC`,
     [userId],
   );
   return result.rows || [];
@@ -900,7 +939,9 @@ export async function passportFor(req) {
   });
   const hidden = privacy.rows?.[0] ? Boolean(privacy.rows[0].hidden) : true;
   const stamps = await query(
-    `SELECT s.id, s."eventId", s."awardedAt", s.source, e.title
+    `SELECT s.id, s."eventId", s."awardedAt", s.source, e.title,
+            COALESCE(to_jsonb(e)->>'category', to_jsonb(e)->>'eventType', '') AS category,
+            COALESCE(to_jsonb(e)->>'city', to_jsonb(e)->>'location', '') AS city
      FROM "AttendanceStamp" s
      LEFT JOIN "Event" e ON e.id::text = s."eventId"
      WHERE s."userId"::text = $1
@@ -921,9 +962,12 @@ export async function passportFor(req) {
     if (err?.code === '42P01' || err?.code === '42703' || err?.code === '42883') return { rows: [] };
     throw err;
   });
+  const passport = passportAchievements(stamps.rows || []);
   return {
     hidden,
     stamps: stamps.rows || [],
+    stats: passport.stats,
+    achievements: passport.achievements,
     perks: perks.rows || [],
     note: 'Stamps are awarded once per validated admission. Perks are organizer-funded benefits, not cash or a wallet.',
   };
@@ -957,7 +1001,8 @@ export async function publicPassport(userId) {
 
 export async function redeemPerk(req, perkId) {
   const userId = requireUser(req);
-  const perk = await query(`SELECT * FROM "Perk" WHERE id = $1`, [perkId]);
+  return transaction(async()=>{
+  const perk = await query(`SELECT * FROM "Perk" WHERE id = $1 FOR UPDATE`, [perkId]);
   const row = perk.rows?.[0];
   if (!row || row.status !== 'approved') throw httpError(404, 'This benefit is not available');
   if (row.validUntil && new Date(row.validUntil).getTime() < Date.now()) throw httpError(400, 'This benefit has expired');
@@ -982,6 +1027,7 @@ export async function redeemPerk(req, perkId) {
   ]);
   await audit(userId, 'perk_redeemed', 'perk', perkId, {});
   return { redeemed: true };
+  });
 }
 
 export async function exportMine(req) {
@@ -1073,14 +1119,25 @@ export async function trackAnalytics(req, body) {
 }
 
 export async function suggestionsFor(req) {
-  const follows = await listFollows(req).catch(() => []);
-  const names = new Set(follows.map((f) => String(f.organizerName || '').toLowerCase()));
-  const searched = await searchEvents({ page: 1, pageSize: 20 });
-  const matched = names.size
-    ? searched.events.filter((e) => names.has(String(e.organizer || '').toLowerCase()))
-    : [];
+  const organizerFollows = await listFollows(req);
+  const socialFollows = await listSocialFollows(req);
+  const savedEvents = await listFavorites(req);
+  const city = String(req.query?.city || '').trim();
+  const category = String(req.query?.category || '').trim();
+  const maxPrice = req.query?.maxPrice;
+  const searched = await searchEvents({
+    page: 1,
+    pageSize: 30,
+    ...(city ? { city } : {}),
+    ...(category ? { category } : {}),
+    ...(maxPrice !== undefined && maxPrice !== '' ? { maxPrice } : {}),
+  });
+  const ranked = rankRecommendations(searched.events, { organizerFollows, socialFollows, savedEvents });
   return {
-    fromFollows: matched.slice(0, 8),
-    nearby: searched.events.slice(0, 8),
+    ranking: 'transparent-rules-v1',
+    ranked,
+    fromFollows: ranked.filter((item) => item.reasons.includes('Organizer you follow')).slice(0, 8).map((item) => item.event),
+    nearby: city ? searched.events.slice(0, 8) : [],
+    appliedFilters: { city: city || null, category: category || null, maxPrice: maxPrice || null },
   };
 }

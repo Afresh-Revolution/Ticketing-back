@@ -37,15 +37,16 @@ function applyCouponDiscount(totalAmount, coupon) {
   };
 }
 
-async function getValidCoupon(eventId, code) {
+async function getValidCoupon(eventId, code, { userId = null, lockForRedemption = false } = {}) {
   const normalizedCode = String(code || '').trim().toUpperCase();
   if (!eventId || !normalizedCode) return null;
 
   const couponResult = await query(
-    `SELECT id, "eventId", code, name, "discountType", "discountValue", "maxUses", "usedCount", "isActive", "expiresAt"
+    `SELECT id, "eventId", code, name, "discountType", "discountValue", "maxUses", "usedCount", "isActive", "expiresAt",
+            "eligibleUserId", "playRewardClaimId"
      FROM "Coupon"
      WHERE "eventId"::text = $1 AND UPPER(code) = $2
-     LIMIT 1`,
+     LIMIT 1 ${lockForRedemption ? 'FOR UPDATE' : ''}`,
     [String(eventId), normalizedCode]
   ).catch((e) => {
     if (e?.code === '42P01') return { rows: [] };
@@ -53,9 +54,17 @@ async function getValidCoupon(eventId, code) {
   });
   const coupon = couponResult?.rows?.[0];
   if (!coupon) return null;
+  if (coupon.eligibleUserId != null && String(coupon.eligibleUserId) !== String(userId ?? '')) return null;
   if (!coupon.isActive) return null;
-  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) return null;
+  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() <= Date.now()) return null;
   if (coupon.maxUses != null && Number(coupon.usedCount) >= Number(coupon.maxUses)) return null;
+  if (coupon.playRewardClaimId) {
+    const reserved = await query(
+      `SELECT id FROM "Order" WHERE "couponId"=$1 LIMIT 1`,
+      [coupon.id],
+    );
+    if (reserved.rows.length) return null;
+  }
   return coupon;
 }
 
@@ -331,7 +340,6 @@ export async function sendOrderTicket(order,deliveryJob=null) {
     loadEventForTicketEmail(order.eventId),
     loadOrderTicketItems(order.id),
   ]);
-  const admissions=(await query(`SELECT a.token FROM admission_entitlements a JOIN "TicketType" tt ON tt.id=a.ticket_type_id WHERE a.order_id=$1 AND COALESCE(tt."deliveryMode",'in_person')<>'online' ORDER BY a.ticket_type_id,a.ordinal`,[order.id])).rows;
   try {
     await sendTicketEmail(
       { ...buildTicketEmailPayload({
@@ -339,7 +347,7 @@ export async function sendOrderTicket(order,deliveryJob=null) {
         ticketCode,
         eventRow,
         ticketItems,
-      }), admissionTokens: admissions.map(a=>a.token), deliveryJob }
+      }), deliveryJob }
     );
   } catch (emailErr) {
     throw emailErr;
@@ -383,7 +391,9 @@ export async function createOrder(req, res) {
     await assertPurchasable(eventId, req.body?.sessionId);
 
     const itemPricing = await calculateOrderItems(eventId, items);
-    const coupon = couponCode ? await getValidCoupon(eventId, couponCode) : null;
+    const coupon = couponCode
+      ? await getValidCoupon(eventId, couponCode, { userId, lockForRedemption: true })
+      : null;
     if (couponCode && !coupon) {
       return res.status(400).json({ error: 'Invalid or expired coupon code' });
     }
@@ -486,7 +496,7 @@ export async function validateCoupon(req, res) {
       return res.status(400).json({ error: 'eventId, code and totalAmount required' });
     }
 
-    const coupon = await getValidCoupon(eventId, code);
+    const coupon = await getValidCoupon(eventId, code, { userId: req.user?.id ?? req.userId ?? null });
     if (!coupon) {
       return res.status(404).json({ error: 'Coupon not found or no longer valid' });
     }

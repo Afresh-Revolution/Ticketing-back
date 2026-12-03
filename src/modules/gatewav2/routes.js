@@ -1,4 +1,45 @@
-import {eventLifecycle,eventCalendar} from './lifecycleRoute.js';
+import {eventLifecycle,eventCalendar,loadLifecycle} from './lifecycleRoute.js';
+import { joinTicketWaitlist, leaveTicketWaitlist, ticketWaitlistStatus, ticketWaitlistSummary } from '../orders/waitlist.js';
+import { createOfflineSnapshot, synchronizeOfflineScans } from '../orders/offlineScanner.js';
+import { bookmarkAgendaSession, createAgendaSession, listAgenda, removeAgendaBookmark, updateAgendaSession } from './agenda.js';
+import {
+  listVerifiedVendors,
+  listVendorQuoteRequests,
+  requestVendorQuote,
+  respondToVendorQuote,
+  saveVendorProfile,
+  saveVendorService,
+  setVendorVerification,
+  vendorProfile,
+} from './vendors.js';
+import {
+  addSponsorshipDeliverable,
+  applyForSponsorship,
+  createSponsorshipPackage,
+  decideSponsorshipApplication,
+  listSponsorshipApplications,
+  listSponsorshipPackages,
+  reviewSponsorshipDeliverable,
+  saveSponsorBrand,
+  updateSponsorshipDeliverable,
+  verifySponsorBrand,
+} from './sponsorship.js';
+import {
+  issueAttendanceCertificate,
+  listMyCertificates,
+  revokeCertificate,
+  saveCertificateTemplate,
+  verifyCertificate,
+} from './certificates.js';
+import {
+  createSurvey,
+  listPublishedSurveys,
+  submitSurvey,
+  surveyReport,
+  updateSurvey,
+} from './surveys.js';
+import {archivePulseAnnouncement,castPulsePollVote,closePulsePoll,createPulseAnnouncement,createPulsePoll,getPulse,moderatePulseQuestion,submitPulseQuestion,votePulseQuestion} from './pulse.js';
+import {cancelCircleGroupOffer,createCircleGroupOffer,joinCircleGroupOffer,leaveCircleGroupOffer,listCircleGroupOffers} from './groupOffers.js';
 import express from 'express';
 import { optionalAuth, requireAuth, requireSuperAdmin } from '../../middleware/auth.js';
 import { createRateLimit } from '../../shared/middleware/security.js';
@@ -6,13 +47,17 @@ import { query } from '../../shared/config/db.js';
 import { flagEnabled } from './access.js';
 import {
   collectionBySlug,
-  frontendBase,
+  canonicalApiBase,
   listCities,
   listCollections,
+  listPublicMicrositeSlugs,
   publicEventDetail,
   searchEvents,
+  micrositeHtml,
+  publicMicrositeBySlug,
   shareHtml,
 } from './discover.js';
+import { renderCountdownGraphicSvg } from './seoRules.js';
 import {
   acceptCircleInvite,
   acceptPlanInvite,
@@ -23,6 +68,7 @@ import {
   deleteCircle,
   deletePlan,
   exportMine,
+  followSocialEntity,
   followOrganizer,
   getCircle,
   getNotificationPrefs,
@@ -35,6 +81,7 @@ import {
   listFollows,
   listPlans,
   listReviews,
+  listSocialFollows,
   passportFor,
   previewCircleInvite,
   previewPlanInvite,
@@ -63,6 +110,7 @@ import {
 import {
   addBudgetItem,
   addMemoryPhoto,
+  addPlanGuestbookEntry,
   addPlanComment,
   castPollVote,
   closePoll,
@@ -70,9 +118,11 @@ import {
   createPoll,
   deleteBudgetItem,
   deleteMemoryPhoto,
+  deletePlanGuestbookEntry,
   inboxCircleInvites,
   inviteCircleByEmail,
   invitePlanByEmail,
+  moderatePlanGuestbookEntry,
   plansCircleMetrics,
   rejectCircleInvite,
   removeCircleMember,
@@ -100,6 +150,7 @@ import {
   removePromoter,
   issueComp,
   listMedia,
+  listEventStories,
   listSessions,
   listStaff,
   markCommissionPaid,
@@ -115,6 +166,7 @@ import {
   resolveReport,
   reviewVerification,
   setListing,
+  updateEventMicrosite,
   setRefundStatus,
   submitVerification,
   suspiciousPromoters,
@@ -144,6 +196,91 @@ function asyncRoute(handler) {
     });
   };
 }
+
+router.get('/vendors', publicLimit, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ vendors: await listVerifiedVendors(req.query) });
+}));
+router.get('/vendors/:vendorId', publicLimit, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await vendorProfile(req.params.vendorId));
+}));
+router.post('/vendors/profile', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await saveVendorProfile(req, req.body || {}));
+}));
+router.post('/vendors/services', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await saveVendorService(req, req.body || {}));
+}));
+router.get('/vendors/requests/mine', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listVendorQuoteRequests(req));
+}));
+router.post('/events/:id/vendor-requests', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await requestVendorQuote(req, req.params.id, req.body || {}));
+}));
+router.post('/vendors/requests/:requestId/respond', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await respondToVendorQuote(req, req.params.requestId, req.body || {}));
+}));
+router.post('/admin/vendors/:vendorId/verification', writeLimit, requireAuth, requireSuperAdmin, asyncRoute(async (req, res) => {
+  res.json(await setVendorVerification(req, req.params.vendorId, String(req.body?.status || '')));
+}));
+router.post('/sponsors/profile', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await saveSponsorBrand(req, req.body || {}));
+}));
+router.post('/admin/sponsors/:brandId/verification', writeLimit, requireAuth, requireSuperAdmin, asyncRoute(async (req, res) => {
+  res.json(await verifySponsorBrand(req, req.params.brandId, String(req.body?.status || '')));
+}));
+router.get('/events/:id/sponsorship/packages', publicLimit, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listSponsorshipPackages(req.params.id));
+}));
+router.post('/events/:id/sponsorship/packages', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createSponsorshipPackage(req, req.params.id, req.body || {}));
+}));
+router.post('/events/:id/sponsorship/applications', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await applyForSponsorship(req, req.params.id, req.body || {}));
+}));
+router.get('/events/:id/sponsorship/applications', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listSponsorshipApplications(req, req.params.id));
+}));
+router.post('/events/:id/sponsorship/applications/:applicationId/decision', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await decideSponsorshipApplication(req, req.params.id, req.params.applicationId, String(req.body?.status || '')));
+}));
+router.post('/events/:id/sponsorship/applications/:applicationId/deliverables', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await addSponsorshipDeliverable(req, req.params.id, req.params.applicationId, req.body || {}));
+}));
+router.post('/sponsorship/deliverables/:deliverableId/submit', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await updateSponsorshipDeliverable(req, req.params.deliverableId, req.body || {}));
+}));
+router.post('/events/:id/sponsorship/deliverables/:deliverableId/review', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await reviewSponsorshipDeliverable(req, req.params.id, req.params.deliverableId, String(req.body?.status || '')));
+}));
+router.put('/events/:id/certificates/template', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await saveCertificateTemplate(req, req.params.id, req.body || {}));
+}));
+router.post('/events/:id/certificates/issue', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await issueAttendanceCertificate(req, req.params.id));
+}));
+router.get('/certificates/mine', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listMyCertificates(req));
+}));
+router.get('/certificates/verify/:verificationId', publicLimit, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await verifyCertificate(req.params.verificationId));
+}));
+router.post('/events/:id/certificates/:certificateId/revoke', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await revokeCertificate(req, req.params.id, req.params.certificateId, req.body?.reason));
+}));
+router.get('/events/:id/surveys', publicLimit, optionalAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listPublishedSurveys(req, req.params.id));
+}));
+router.post('/events/:id/surveys', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createSurvey(req, req.params.id, req.body || {}));
+}));
+router.patch('/events/:id/surveys/:surveyId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await updateSurvey(req, req.params.id, req.params.surveyId, req.body || {}));
+}));
+router.post('/events/:id/surveys/:surveyId/responses', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await submitSurvey(req, req.params.id, req.params.surveyId, req.body || {}));
+}));
+router.get('/events/:id/surveys/:surveyId/report', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await surveyReport(req, req.params.id, req.params.surveyId));
+}));
 
 router.get('/flags', asyncRoute(async (_req, res) => {
   const keys = [
@@ -185,6 +322,14 @@ router.get('/collections/:slug', publicLimit, asyncRoute(async (req, res) => {
 
 router.get('/events/:id/calendar.ics',publicLimit,asyncRoute(eventCalendar));
 router.get('/events/:id/lifecycle',publicLimit,asyncRoute(eventLifecycle));
+router.get('/events/:id/countdown.svg', publicLimit, asyncRoute(async (req, res) => {
+  const result = await loadLifecycle(req.params.id);
+  if (!result) return res.status(404).type('text').send('Event not found');
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=30')
+    .set('X-Content-Type-Options', 'nosniff')
+    .type('image/svg+xml')
+    .send(renderCountdownGraphicSvg(result.event, result.data));
+}));
 
 router.get('/events/:id/public', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
@@ -192,14 +337,76 @@ router.get('/events/:id/public', publicLimit, asyncRoute(async (req, res) => {
   res.json(event);
 }));
 
+router.get('/events/:id/pulse', publicLimit, optionalAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await getPulse(req, req.params.id));
+}));
+router.post('/events/:id/pulse/announcements', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createPulseAnnouncement(req, req.params.id, req.body || {}));
+}));
+router.post('/events/:id/pulse/questions', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await submitPulseQuestion(req, req.params.id, req.body || {}));
+}));
+router.post('/events/:id/pulse/polls', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createPulsePoll(req, req.params.id, req.body || {}));
+}));
+router.post('/events/:id/pulse/polls/:pollId/vote', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await castPulsePollVote(req, req.params.id, req.params.pollId, String(req.body?.optionId || '')));
+}));
+router.post('/events/:id/pulse/polls/:pollId/close', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await closePulsePoll(req, req.params.id, req.params.pollId));
+}));
+router.post('/events/:id/pulse/questions/:questionId/vote', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await votePulseQuestion(req, req.params.id, req.params.questionId, true));
+}));
+router.delete('/events/:id/pulse/questions/:questionId/vote', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await votePulseQuestion(req, req.params.id, req.params.questionId, false));
+}));
+router.post('/events/:id/pulse/questions/:questionId/moderation', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await moderatePulseQuestion(req, req.params.id, req.params.questionId, String(req.body?.status || '')));
+}));
+router.post('/events/:id/pulse/announcements/:announcementId/archive', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await archivePulseAnnouncement(req, req.params.id, req.params.announcementId));
+}));
+
 router.get('/events/:id/share', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
   if (!event) return res.status(404).type('html').send('<p>Event not found</p>');
-  res.type('html').send(shareHtml(event));
+  const canonical = `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
+  res.type('html').send(shareHtml(event, canonical));
+}));
+router.get('/microsites/:slug', publicLimit, asyncRoute(async (req, res) => {
+  const result = await publicMicrositeBySlug(req.params.slug);
+  if (!result) return res.status(404).json({ error: 'Microsite not found' });
+  res.set('Cache-Control', 'no-store').json(result);
+}));
+router.get('/microsites/:slug/page', publicLimit, asyncRoute(async (req, res) => {
+  const result = await publicMicrositeBySlug(req.params.slug);
+  if (!result) return res.status(404).type('html').send('<h1>Event page not found</h1>');
+  const canonical = `${canonicalApiBase()}/api/gatewav2/microsites/${encodeURIComponent(result.microsite.slug)}/page`;
+  res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
+  res.type('html').send(micrositeHtml(result, canonical));
+}));
+router.put('/events/:id/microsite', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await updateEventMicrosite(req, req.params.id, req.body || {}));
 }));
 
 router.get('/events/:id/sessions', publicLimit, asyncRoute(async (req, res) => {
   res.json({ sessions: await listSessions(req.params.id), timezoneNote: 'Times are stored in UTC and labeled in the event timezone. Nigeria (Africa/Lagos) does not observe DST.' });
+}));
+router.get('/events/:id/agenda', publicLimit, optionalAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await listAgenda(req, req.params.id));
+}));
+router.post('/events/:id/agenda', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createAgendaSession(req, req.params.id, req.body || {}));
+}));
+router.patch('/events/:id/agenda/:sessionId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await updateAgendaSession(req, req.params.id, req.params.sessionId, req.body || {}));
+}));
+router.post('/agenda/:sessionId/bookmark', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await bookmarkAgendaSession(req, req.params.sessionId));
+}));
+router.delete('/agenda/:sessionId/bookmark', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await removeAgendaBookmark(req, req.params.sessionId));
 }));
 
 router.get('/events/:id/reviews', publicLimit, asyncRoute(async (req, res) => {
@@ -209,24 +416,57 @@ router.get('/events/:id/reviews', publicLimit, asyncRoute(async (req, res) => {
 router.get('/events/:id/media', publicLimit, asyncRoute(async (req, res) => {
   res.json({ photos: await listMedia(req.params.id) });
 }));
+router.get('/events/:id/stories', publicLimit, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ stories: await listEventStories(req.params.id) });
+}));
+router.post('/ticket-waitlist/:ticketTypeId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await joinTicketWaitlist(req, req.params.ticketTypeId));
+}));
+router.delete('/ticket-waitlist/:ticketTypeId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await leaveTicketWaitlist(req, req.params.ticketTypeId));
+}));
+router.get('/ticket-waitlist/:ticketTypeId', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await ticketWaitlistStatus(req, req.params.ticketTypeId));
+}));
+router.get('/events/:id/ticket-waitlist', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ waitlist: await ticketWaitlistSummary(req, req.params.id) });
+}));
+router.get('/offline/events/:id/snapshot', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await createOfflineSnapshot(req, req.params.id));
+}));
+router.post('/offline/events/:id/sync', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await synchronizeOfflineScans(req, req.params.id, req.body || {}));
+}));
 
 router.get('/verification-policy', (_req, res) => {
   res.json(verificationPolicy());
 });
 
 router.get('/sitemap.xml', publicLimit, asyncRoute(async (_req, res) => {
-  const base = frontendBase();
-  const cities = await listCities();
-  const collections = await listCollections();
-  const events = await searchEvents({ page: 1, pageSize: 30 });
+  const base = canonicalApiBase();
+  const events = [];
+  let page = 1;
+  let total = 0;
+  do {
+    const result = await searchEvents({ page, pageSize: 100 });
+    events.push(...result.events);
+    total = result.total;
+    page += 1;
+    if (!result.events.length) break;
+  } while (events.length < total);
+  const microsites = await listPublicMicrositeSlugs();
   const urls = [
-    `${base}/#/events`,
-    ...cities.map((c) => `${base}/#/city/${c.slug}`),
-    ...collections.map((c) => `${base}/#/collections/${c.slug}`),
-    ...events.events.map((e) => `${base}/#/event/${e.id}`),
+    ...events.map((event) => `${base}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`),
+    ...microsites.map((slug) => `${base}/api/gatewav2/microsites/${encodeURIComponent(slug)}/page`),
   ];
+  const xmlEscape = (value) => String(value).replace(/[&<>"]/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+  })[character]);
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
-    .map((loc) => `  <url><loc>${loc.replace(/&/g, '&amp;')}</loc></url>`)
+    .map((loc) => `  <url><loc>${xmlEscape(loc)}</loc></url>`)
     .join('\n')}\n</urlset>`;
   res.type('application/xml').send(xml);
 }));
@@ -274,6 +514,15 @@ router.delete('/follows', writeLimit, requireAuth, asyncRoute(async (req, res) =
 }));
 router.get('/follows', requireAuth, asyncRoute(async (req, res) => {
   res.json({ follows: await listFollows(req) });
+}));
+router.post('/social-follows', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await followSocialEntity(req, req.body || {}, true));
+}));
+router.delete('/social-follows', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await followSocialEntity(req, req.body || {}, false));
+}));
+router.get('/social-follows', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ follows: await listSocialFollows(req) });
 }));
 router.get('/suggestions', requireAuth, asyncRoute(async (req, res) => {
   res.json(await suggestionsFor(req));
@@ -337,6 +586,15 @@ router.post('/plans/:id/comments', writeLimit, requireAuth, asyncRoute(async (re
 router.post('/plans/:id/memories', writeLimit, requireAuth, asyncRoute(async (req, res) => {
   res.status(201).json(await saveMemory(req, req.params.id, req.body || {}));
 }));
+router.post('/plans/:id/guestbook', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await addPlanGuestbookEntry(req, req.params.id, req.body || {}));
+}));
+router.post('/plans/:id/guestbook/:entryId/moderation', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await moderatePlanGuestbookEntry(req, req.params.id, req.params.entryId, req.body?.status));
+}));
+router.delete('/plans/:id/guestbook/:entryId', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await deletePlanGuestbookEntry(req, req.params.id, req.params.entryId));
+}));
 router.post('/plans/:id/memories/:memoryId/media', writeLimit, requireAuth, asyncRoute(async (req, res) => {
   res.status(201).json(await addMemoryPhoto(req, req.params.id, req.params.memoryId, req.body?.imageUrl));
 }));
@@ -379,6 +637,21 @@ router.delete('/circles/:id/chat/messages/:messageId', writeLimit, requireAuth, 
 }));
 router.post('/circles/:id/event', writeLimit, requireAuth, asyncRoute(async (req, res) => {
   res.json(await linkCircleEvent(req, req.params.id, req.body?.eventId));
+}));
+router.get('/circles/:id/group-offers', requireAuth, asyncRoute(async (req, res) => {
+  res.json(await listCircleGroupOffers(req, req.params.id));
+}));
+router.post('/circles/:id/group-offers', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.status(201).json(await createCircleGroupOffer(req, req.params.id, req.body || {}));
+}));
+router.post('/circles/:id/group-offers/:offerId/join', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await joinCircleGroupOffer(req, req.params.id, req.params.offerId));
+}));
+router.post('/circles/:id/group-offers/:offerId/leave', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await leaveCircleGroupOffer(req, req.params.id, req.params.offerId));
+}));
+router.post('/circles/:id/group-offers/:offerId/cancel', writeLimit, requireAuth, asyncRoute(async (req, res) => {
+  res.json(await cancelCircleGroupOffer(req, req.params.id, req.params.offerId));
 }));
 router.get('/circles/:id', requireAuth, asyncRoute(async (req, res) => {
   res.json(await getCircle(req, req.params.id));

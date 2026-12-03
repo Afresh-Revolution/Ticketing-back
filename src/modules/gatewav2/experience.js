@@ -343,7 +343,7 @@ async function noteBookings(plan, bookings, actorUserId) {
 
 export async function enrichPlan(req, plan, shaped, viewerId) {
   await maybeRemind(plan, viewerId);
-  const [polls, items, comments, memories, media, activity] = await Promise.all([
+  const [polls, items, comments, memories, media, guestbook, activity] = await Promise.all([
     optionalQuery(`SELECT * FROM "PlanPoll" WHERE "planId" = $1 ORDER BY "createdAt" ASC`, [plan.id]),
     optionalQuery(`SELECT * FROM "PlanBudgetItem" WHERE "planId" = $1 ORDER BY "createdAt" ASC`, [plan.id]),
     optionalQuery(
@@ -361,6 +361,15 @@ export async function enrichPlan(req, plan, shaped, viewerId) {
        JOIN "ExperienceMemory" memory ON memory.id = media."memoryId"
        WHERE memory."planId" = $1
        ORDER BY media."createdAt" ASC`,
+      [plan.id],
+    ),
+    optionalQuery(
+      `SELECT entry.*, COALESCE(NULLIF(BTRIM(u.name), ''), 'Member') AS "displayName"
+       FROM "ExperienceGuestbook" entry
+       LEFT JOIN "User" u ON u.id::text = entry."userId"::text
+       WHERE entry."planId" = $1
+       ORDER BY entry."createdAt" ASC
+       LIMIT 200`,
       [plan.id],
     ),
     optionalQuery(
@@ -488,6 +497,17 @@ export async function enrichPlan(req, plan, shaped, viewerId) {
       createdAt: row.createdAt,
     })),
     memories: memoryRows,
+    guestbook: (guestbook.rows || [])
+      .filter((entry) => entry.status === 'approved' || access.canManage || Number(entry.userId) === Number(viewerId))
+      .map((entry) => ({
+        id: entry.id,
+        userId: entry.userId,
+        name: entry.displayName || 'Member',
+        body: entry.body,
+        status: entry.status,
+        createdAt: entry.createdAt,
+        mine: Number(entry.userId) === Number(viewerId),
+      })),
     viewerVerifiedAttendance: (bookings.get(String(viewerId)) || 'none') === 'checked_in',
   };
 }
@@ -1015,6 +1035,53 @@ export async function saveMemory(req, planId, body) {
     summary: 'A memory was added',
   });
   await recordFeature(req, 'experience_memory_added', { planId });
+  return getPlan(req, planId);
+}
+
+export async function addPlanGuestbookEntry(req, planId, body) {
+  const access = await planAccess(req, planId);
+  const text = String(body?.body || '').replace(/\u0000/g, '').trim();
+  if (!text || text.length > 500) throw httpError(400, 'Guestbook entries must be 1 to 500 characters.');
+  const id = createId();
+  await query(
+    `INSERT INTO "ExperienceGuestbook" (id, "planId", "circleId", "userId", body)
+     VALUES ($1,$2,$3,$4,$5)`,
+    [id, String(planId), access.plan.circleId || null, access.userId, text],
+  );
+  await recordActivity({
+    circleId: access.plan.circleId,
+    planId,
+    kind: 'guestbook_entry',
+    actorUserId: access.userId,
+    summary: 'A guestbook entry was submitted for review',
+  });
+  return getPlan(req, planId);
+}
+
+export async function moderatePlanGuestbookEntry(req, planId, entryId, status) {
+  const access = await planEditors(req, planId);
+  if (!access.canManage) throw httpError(403, 'You cannot moderate this guestbook.');
+  if (!['approved', 'rejected'].includes(status)) throw httpError(400, 'Choose approve or reject.');
+  const result = await query(
+    `UPDATE "ExperienceGuestbook"
+     SET status=$3, "moderatedBy"=$4, "moderatedAt"=NOW()
+     WHERE id=$1 AND "planId"=$2 AND status='pending'
+     RETURNING id`,
+    [String(entryId), String(planId), status, access.userId],
+  );
+  if (!result.rows.length) throw httpError(404, 'Pending guestbook entry not found.');
+  return getPlan(req, planId);
+}
+
+export async function deletePlanGuestbookEntry(req, planId, entryId) {
+  const access = await planAccess(req, planId);
+  const result = await query(
+    `DELETE FROM "ExperienceGuestbook"
+     WHERE id=$1 AND "planId"=$2 AND "userId"=$3
+     RETURNING id`,
+    [String(entryId), String(planId), access.userId],
+  );
+  if (!result.rows.length) throw httpError(404, 'Your guestbook entry was not found.');
   return getPlan(req, planId);
 }
 

@@ -1,3 +1,4 @@
+import playRoutes from './modules/play/playRoutes.js';
 import notificationRoutes from './modules/notifications/notificationRoutes.js';
 import {startNotificationWorker} from './modules/notifications/notificationService.js';
 import waviRoutes, {startWaviMaintenance} from './modules/wavi/waviRoutes.js';
@@ -88,8 +89,14 @@ app.use("/api/whatsapp/admin",adminRateLimit,whatsappAdmin);
 app.use("/api/gatewav2", gatewav2Routes);
 app.use("/api/growth",adminRateLimit,growthOperations);
 app.use("/api/wavi",waviRoutes);
+app.use("/api/play",playRoutes);
 app.use("/api/promotions/first-event",waiverRoutes);
 app.use("/api/notifications",notificationRoutes);
+
+app.get("/robots.txt", (_req, res) => {
+  const origin = (process.env.PUBLIC_API_ORIGIN || "https://ticketing-back.onrender.com").replace(/\/$/, "");
+  res.type("text/plain").send(`User-agent: *\nAllow: /\n\nSitemap: ${origin}/api/gatewav2/sitemap.xml\n`);
+});
 
 app.get("/health", (req, res) => {
   res.json({ ok: true });

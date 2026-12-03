@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderTicketEmail } from './ticketTemplate.js';
 import { getTicketDesign } from './ticketDesign.js';
+import { generateTicketCode } from '../utils/generateTicket.js';
 
 const sample = { eventId: 'event-1', eventTitle: 'A night in Jos', eventDate: '2026-12-20', eventStartTime: '18:00', eventVenue: 'City Hall', fullName: 'Sample Guest', to: 'guest@example.com', ticketCode: 'DEMO-NOT-VALID', totalAmount: 25000, ticketItems: [{ name: 'Balcony', quantity: 1, price: 25000, deliveryMode: 'in_person' }] };
 test('price thresholds select finishes without inventing access rights', () => {
@@ -17,7 +18,13 @@ test('mixed orders use highest unit price and fallback divides quantity', () => 
 test('physical tickets contain QR, holder, paid total and event link', () => {
   const {html,text} = renderTicketEmail(sample, { qrSrc: 'cid:gatewav-entry' });
   assert.match(html, /cid:gatewav-entry/); assert.match(html, /GOLD/); assert.match(html, /TOTAL PAID/);
+  assert.equal((html.match(/<img\b/g) || []).length, 1);
   assert.match(text, /DEMO-NOT-VALID/); assert.match(text, /event-1/); assert.match(html, /18:00 WAT/);
+});
+test('new ticket codes are compact and use the configured prefix', () => {
+  const code = generateTicketCode();
+  assert.match(code, /^TKT-[2-9A-HJ-NP-Z]{12}$/);
+  assert.ok(code.length < 20);
 });
 test('online tickets never expose venue entry codes', () => {
   const {html,text} = renderTicketEmail({...sample,eventType:'online'}, { qrSrc: 'cid:gatewav-entry' });

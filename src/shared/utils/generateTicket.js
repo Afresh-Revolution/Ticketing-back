@@ -1,10 +1,13 @@
+import crypto from 'node:crypto';
+
+const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
 /**
  * Generate a unique ticket reference/code for display or lookup.
  * @param {string} [prefix='TKT']
  * @returns {string}
  */
 export function generateTicketCode(prefix = 'TKT') {
-  const timestamp = Date.now().toString(36).toUpperCase();
-  const random = Math.random().toString(36).slice(2, 8).toUpperCase();
-  return `${prefix}-${timestamp}-${random}`;
+  const random = Array.from(crypto.randomBytes(12), (byte) => CODE_ALPHABET[byte & 31]).join('');
+  return `${prefix}-${random}`;
 }

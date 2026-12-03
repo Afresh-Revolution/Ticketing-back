@@ -7,6 +7,7 @@ import {requireAuth,requireSuperAdmin} from '../../middleware/auth.js';
 import {assertManager,isSuper,audit} from './access.js';
 import {searchEvents} from './discover.js';
 import {minorUnits} from '../orders/paymentRules.js';
+import {campaignEfficiency} from './growthMetrics.js';
 const router=Router();
 const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){res.status(e.statusCode||400).json({error:e.message});}};
 const text=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
@@ -18,7 +19,7 @@ router.get('/campaigns',requireAuth,wrap(async(req,res)=>{
   (SELECT count(*)::int FROM campaign_order_attribution a JOIN "Order" o ON o.id=a.order_id WHERE a.campaign_id=c.id AND o.status='paid') paid_orders,
   (SELECT COALESCE(SUM(o."totalAmount"),0) FROM campaign_order_attribution a JOIN "Order" o ON o.id=a.order_id WHERE a.campaign_id=c.id AND o.status='paid') attributed_sales
   FROM managed_campaigns c JOIN "Event" e ON e.id=c.event_id WHERE ($1::boolean OR c.owner_id=$2) ORDER BY c.created_at DESC LIMIT 100`,[isSuper(req),String(req.userId)]);
- res.json(rows.rows);
+ res.json(rows.rows.map(row=>({...row,...campaignEfficiency(row)})));
 }));
 router.post('/campaigns',requireAuth,wrap(async(req,res)=>{
  const b=req.body||{};await assertManager(req,b.eventId);
@@ -61,7 +62,7 @@ router.get('/placements',wrap(async(req,res)=>{
   return[{id:c.id,event,label:'Sponsored',attributionToken:jwt.sign({campaignId:c.id,eventId:c.event_id,source:'sponsored',policy:'last-eligible-nondirect-v1',acquiredAt:new Date().toISOString()},config.jwtSecret,{expiresIn:'7d',audience:'gatewav-attribution'})}];}).slice(0,3));
 }));
 router.post('/campaigns/:id/metrics',wrap(async(req,res)=>{
- const {kind,sessionId}=req.body||{};if(!['impression','visit','checkout_start'].includes(kind)||typeof sessionId!=='string'||sessionId.length<10||sessionId.length>100)throw new Error('Invalid metric');
+ const {kind,sessionId}=req.body||{};if(!['impression','visit'].includes(kind)||typeof sessionId!=='string'||sessionId.length<10||sessionId.length>100)throw new Error('Invalid metric');
  const hash=crypto.createHmac('sha256',config.jwtSecret).update(`${req.params.id}:${new Date().toISOString().slice(0,10)}:${sessionId}`).digest('hex');
  await query(`INSERT INTO campaign_metric_events(id,campaign_id,kind,session_hash) SELECT $1,id,$3,$4 FROM managed_campaigns WHERE id=$2 AND status='active' AND starts_at<=now() AND ends_at>now() ON CONFLICT DO NOTHING`,[createId(),req.params.id,kind,hash]);res.json({ok:true});
 }));

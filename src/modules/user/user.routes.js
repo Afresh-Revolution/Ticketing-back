@@ -12,6 +12,7 @@ const deleteAccountRateLimit = createRateLimit({
 });
 
 router.post('/push-token', optionalAuth, userController.registerPushToken);
+router.delete('/push-token', requireAuth, userController.unregisterPushTokens);
 router.get('/orders', requireAuth, userController.getMyOrders);
 router.delete('/orders/:orderId', requireAuth, userController.deleteMyOrder);
 router.delete(

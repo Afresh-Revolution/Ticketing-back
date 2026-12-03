@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { config } from '../config/env.js';
 
 const PAYSTACK_BASE = 'https://api.paystack.co';
@@ -42,8 +43,8 @@ export function generateOrderReference() {
 }
 
 export function generateWithdrawalTransferReference(withdrawalId) {
-  const idPart = String(withdrawalId || 'wd').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
-  return `wd_${idPart}_${Date.now()}`;
+  if(!withdrawalId)throw new Error('Withdrawal ID is required');
+  return `wd_${createHash('sha256').update(String(withdrawalId)).digest('hex').slice(0,40)}`;
 }
 
 /** Initialize a Paystack checkout session (amount in kobo). */
@@ -105,6 +106,13 @@ export async function initiateTransfer({ amountKobo, recipientCode, reference, r
       reason: String(reason || 'Gatewav withdrawal').slice(0, 100),
       reference: String(reference || generateOrderReference()),
     }),
+  });
+}
+
+/** Reconcile a previously initiated transfer by its stable provider reference. */
+export async function verifyTransfer(reference) {
+  return paystackRequest(`/transfer/verify/${encodeURIComponent(String(reference))}`, {
+    method: 'GET',
   });
 }
 

@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../../shared/config/env.js';
 import crypto from 'node:crypto';
-import { query, createId, getPool } from '../../shared/config/db.js';
+import { query, createId, getPool, transaction } from '../../shared/config/db.js';
 import { sendPushToEmail } from '../../shared/services/push.service.js';
 import {
   assertCheckin,
@@ -14,6 +14,7 @@ import {
 } from './access.js';
 import { generateSessionInstants } from './recurrence.js';
 import { ensureGatewav2Schema } from './schema.js';
+import { normalizeMicrosite } from './micrositeRules.js';
 
 function code() {
   return crypto.randomBytes(6).toString('hex');
@@ -306,11 +307,15 @@ export async function createCampaign(req, eventId, body) {
   const type = body.commissionType === 'fixed' ? 'fixed' : 'percent';
   const value = Math.max(0, Math.round(Number(body.commissionValue) || 0));
   if (type === 'percent' && value > 100) throw httpError(400, 'Percent commission cannot exceed 100');
+  const budgetAmount = parseCampaignBudget(body.budgetAmount);
+  const endsAt = parseCampaignEnd(body.endsAt);
+  const eligibleTicketTypeIds = await validateEligibleTicketTypes(event.id, body.eligibleTicketTypeIds);
   const id = createId();
   await q(
     `INSERT INTO "PromoterCampaign"
-      (id, "eventId", "organizerUserId", name, "commissionType", "commissionValue", "windowDays", status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')`,
+      (id, "eventId", "organizerUserId", name, "commissionType", "commissionValue", "windowDays",
+       "budgetAmount", "endsAt", "eligibleTicketTypeIds", status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'active')`,
     [
       id,
       String(event.id),
@@ -319,10 +324,59 @@ export async function createCampaign(req, eventId, body) {
       type,
       value,
       Math.min(90, Math.max(1, Number(body.windowDays) || 14)),
+      budgetAmount,
+      endsAt,
+      JSON.stringify(eligibleTicketTypeIds),
     ],
   );
   await audit(userIdOf(req), 'campaign_created', 'campaign', id, {});
-  return { id, name, commissionType: type, commissionValue: value, attributionRule: 'last_touch' };
+  return {
+    id,
+    name,
+    commissionType: type,
+    commissionValue: value,
+    budgetAmount,
+    budgetSpent: 0,
+    endsAt,
+    eligibleTicketTypeIds,
+    attributionRule: 'last_touch',
+  };
+}
+
+function parseCampaignBudget(value) {
+  if (value == null || value === '') return null;
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
+    throw httpError(400, 'Campaign budget must be a positive whole-number amount.');
+  }
+  return amount;
+}
+
+function parseCampaignEnd(value) {
+  if (value == null || value === '') return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) {
+    throw httpError(400, 'Campaign end must be a valid future date.');
+  }
+  return date.toISOString();
+}
+
+async function validateEligibleTicketTypes(eventId, value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > 100) {
+    throw httpError(400, 'Choose up to 100 eligible ticket types.');
+  }
+  const ids = [...new Set(value.map((item) => String(item).trim()).filter(Boolean))];
+  if (!ids.length) return [];
+  const result = await q(
+    `SELECT id::text AS id FROM "TicketType"
+     WHERE "eventId"::text = $1 AND id::text = ANY($2::text[])`,
+    [String(eventId), ids],
+  );
+  if (result.rows?.length !== ids.length) {
+    throw httpError(400, 'Every eligible ticket type must belong to this event.');
+  }
+  return ids;
 }
 
 export async function updateCampaignCommission(req, campaignId, body) {
@@ -330,16 +384,36 @@ export async function updateCampaignCommission(req, campaignId, body) {
   const row = campaign.rows?.[0];
   if (!row) throw httpError(404, 'Campaign not found');
   await assertManager(req, row.eventId);
-  const value = Math.round(Number(body?.commissionValue));
-  if (!Number.isFinite(value) || value < 1 || value > 100) {
-    throw httpError(400, 'Commission must be between 1% and 100%.');
+  const value = body?.commissionValue == null ? Number(row.commissionValue) : Math.round(Number(body.commissionValue));
+  if (!Number.isFinite(value) || value < 1 || (row.commissionType !== 'fixed' && value > 100)) {
+    throw httpError(400, 'Commission must be a valid positive amount (maximum 100%).');
   }
-  await q(
-    `UPDATE "PromoterCampaign" SET "commissionType" = 'percent', "commissionValue" = $2 WHERE id = $1`,
-    [row.id, value],
+  const budgetAmount = Object.prototype.hasOwnProperty.call(body || {}, 'budgetAmount')
+    ? parseCampaignBudget(body.budgetAmount)
+    : row.budgetAmount;
+  const unchangedEndDate = body?.endsAt && row.endsAt
+    && String(body.endsAt).slice(0, 10) === new Date(row.endsAt).toISOString().slice(0, 10);
+  const endsAt = Object.prototype.hasOwnProperty.call(body || {}, 'endsAt')
+    ? unchangedEndDate ? row.endsAt : parseCampaignEnd(body.endsAt)
+    : row.endsAt;
+  const eligibleTicketTypeIds = Object.prototype.hasOwnProperty.call(body || {}, 'eligibleTicketTypeIds')
+    ? await validateEligibleTicketTypes(row.eventId, body.eligibleTicketTypeIds)
+    : row.eligibleTicketTypeIds;
+  if (budgetAmount != null && Number(budgetAmount) < Number(row.budgetSpent || 0)) {
+    throw httpError(409, 'Campaign budget cannot be lower than commissions already reserved.');
+  }
+  const commissionType = body?.commissionValue == null ? row.commissionType : 'percent';
+  const result = await q(
+    `UPDATE "PromoterCampaign"
+     SET "commissionType" = $2, "commissionValue" = $3,
+         "budgetAmount" = $4, "endsAt" = $5, "eligibleTicketTypeIds" = $6::jsonb
+     WHERE id = $1 AND ($4 IS NULL OR "budgetSpent" <= $4)
+     RETURNING id, "commissionType", "commissionValue", "budgetAmount", "budgetSpent", "endsAt", "eligibleTicketTypeIds"`,
+    [row.id, commissionType, value, budgetAmount, endsAt, JSON.stringify(eligibleTicketTypeIds)],
   );
+  if (!result.rows?.length) throw httpError(409, 'Campaign budget cannot be lower than commissions already reserved.');
   await audit(userIdOf(req), 'campaign_commission_updated', 'campaign', row.id, { commissionValue: value });
-  return { id: row.id, commissionType: 'percent', commissionValue: value };
+  return result.rows[0];
 }
 
 export async function invitePromoter(req, campaignId, body) {
@@ -377,7 +451,8 @@ export async function recordClick(shareCode, anonId) {
   const member = await query(
     `SELECT m."shareCode",c."eventId" FROM "PromoterMember" m
      JOIN "PromoterCampaign" c ON c.id = m."campaignId"
-     WHERE m."shareCode" = $1 AND m.status = 'active' AND c.status = 'active'`,
+     WHERE m."shareCode" = $1 AND m.status = 'active' AND c.status = 'active'
+       AND (c."endsAt" IS NULL OR c."endsAt" > NOW())`,
     [shareCode],
   );
   if (!member.rows?.length) return { ok: false };
@@ -398,6 +473,10 @@ export async function rememberCheckout(orderId, body) {
   const order=(await query('SELECT "eventId","userId",email FROM "Order" WHERE id=$1',[String(orderId)])).rows[0];
   if(context?.source==='sponsored'&&String(context.eventId)===String(order?.eventId)){
     await query(`INSERT INTO campaign_order_attribution(order_id,campaign_id,acquired_at) SELECT $1,id,$3 FROM managed_campaigns WHERE id=$2 AND status='active' AND starts_at<=now() AND ends_at>now() ON CONFLICT DO NOTHING`,[String(orderId),context.campaignId,context.acquiredAt]);
+    const checkoutHash=crypto.createHmac('sha256',config.jwtSecret).update(`${context.campaignId}:checkout:${orderId}`).digest('hex');
+    await query(`INSERT INTO campaign_metric_events(id,campaign_id,kind,session_hash)
+      SELECT $1,campaign_id,'checkout_start',$3 FROM campaign_order_attribution WHERE order_id=$2
+      ON CONFLICT DO NOTHING`,[createId(),String(orderId),checkoutHash]);
   }
   if(context?.shareCode&&String(context.eventId)===String(order?.eventId)){
     const member=(await query(`SELECT "userId",email FROM "PromoterMember" WHERE "shareCode"=$1 AND status='active'`,[context.shareCode])).rows[0];
@@ -424,40 +503,93 @@ export async function rememberCheckout(orderId, body) {
 
 export async function settlePromoterForOrder(order) {
   if (!order?.id) return;
-  const attr = await query(`SELECT "shareCode" FROM "CheckoutAttribution" WHERE "orderId" = $1`, [String(order.id)]);
-  const shareCode = attr.rows?.[0]?.shareCode;
-  if (!shareCode) return;
   const paid = String(order.status || '').toLowerCase();
   if (!['paid', 'completed', 'success'].includes(paid)) return;
-  const member = await query(
-    `SELECT m."shareCode", c.*
-     FROM "PromoterMember" m
-     JOIN "PromoterCampaign" c ON c.id = m."campaignId"
-     WHERE m."shareCode" = $1 AND m.status = 'active' AND c.status = 'active'`,
-    [shareCode],
-  );
-  const campaign = member.rows?.[0];
-  if (!campaign) return;
-  if (String(campaign.eventId) !== String(order.eventId)) return;
-  const windowDays = Number(campaign.windowDays) || 7;
-  const attributed=(await query(`SELECT 1 FROM "CheckoutAttribution" WHERE "orderId"=$1 AND policy_version='last-eligible-nondirect-v1' AND acquired_at IS NOT NULL AND "createdAt"<=acquired_at+($2*interval '1 day')`,[String(order.id),Math.min(7,windowDays)])).rows[0];
-  if(!attributed)return;
-  const gross = Math.max(0, Math.round(Number(order.totalAmount) || 0));
-  let commission = 0;
-  if (campaign.commissionType === 'fixed') commission = Math.min(gross, Number(campaign.commissionValue) || 0);
-  else commission = Math.round((gross * Math.min(100, Number(campaign.commissionValue) || 0)) / 100);
-  const tickets = await query(
-    `SELECT COALESCE(SUM(quantity), 0)::int AS count FROM "OrderItem" WHERE "orderId"::text = $1`,
-    [String(order.id)],
-  );
-  await query(
-    `INSERT INTO "PromoterConversion"
-      (id, "campaignId", "shareCode", "orderId", "grossAmount", "commissionAmount", "ticketCount", status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
-     ON CONFLICT ("orderId") DO NOTHING`,
-    [createId(), campaign.id, shareCode, String(order.id), gross, commission, Number(tickets.rows?.[0]?.count) || 1],
-  );
-  await query(`INSERT INTO commission_ledger(id,order_id,kind,amount_minor,reason) VALUES($1,$2,'earned',$3,'Verified order payment') ON CONFLICT DO NOTHING`,[createId(),String(order.id),Math.round(commission*100)]);
+  await transaction(async () => {
+    const attr = await query(
+      `SELECT "shareCode" FROM "CheckoutAttribution" WHERE "orderId" = $1`,
+      [String(order.id)],
+    );
+    const shareCode = attr.rows?.[0]?.shareCode;
+    if (!shareCode) return;
+    const found = await query(
+      `SELECT m."shareCode", c.*
+       FROM "PromoterMember" m
+       JOIN "PromoterCampaign" c ON c.id = m."campaignId"
+       WHERE m."shareCode" = $1 AND m.status = 'active' AND c.status = 'active'
+         AND c."eventId"::text = $2
+         AND (c."endsAt" IS NULL OR c."endsAt" > NOW())
+       FOR UPDATE OF c`,
+      [shareCode, String(order.eventId)],
+    );
+    const campaign = found.rows?.[0];
+    if (!campaign) return;
+    const windowDays = Number(campaign.windowDays) || 7;
+    const attribution = await query(
+      `SELECT 1 FROM "CheckoutAttribution"
+       WHERE "orderId" = $1 AND policy_version = 'last-eligible-nondirect-v1'
+         AND acquired_at IS NOT NULL
+         AND "createdAt" <= acquired_at + ($2 * interval '1 day')`,
+      [String(order.id), Math.min(7, windowDays)],
+    );
+    if (!attribution.rows?.length) return;
+    const eligibleIds = Array.isArray(campaign.eligibleTicketTypeIds)
+      ? campaign.eligibleTicketTypeIds.map(String)
+      : [];
+    let gross = Math.max(0, Math.round(Number(order.totalAmount) || 0));
+    let ticketCount = 0;
+    if (eligibleIds.length) {
+      const ticketTotals = await query(
+        `SELECT COALESCE(SUM(price * quantity) FILTER (
+                  WHERE "ticketTypeId"::text = ANY($2::text[])
+                ), 0)::bigint AS gross,
+                COALESCE(SUM(quantity) FILTER (
+                  WHERE "ticketTypeId"::text = ANY($2::text[])
+                ), 0)::int AS count
+         FROM "OrderItem" WHERE "orderId"::text = $1`,
+        [String(order.id), eligibleIds],
+      );
+      gross = Number(ticketTotals.rows?.[0]?.gross) || 0;
+      ticketCount = Number(ticketTotals.rows?.[0]?.count) || 0;
+      if (!ticketCount) return;
+    } else {
+      const tickets = await query(
+        `SELECT COALESCE(SUM(quantity), 0)::int AS count
+         FROM "OrderItem" WHERE "orderId"::text = $1`,
+        [String(order.id)],
+      );
+      ticketCount = Number(tickets.rows?.[0]?.count) || 0;
+    }
+    let commission = campaign.commissionType === 'fixed'
+      ? Math.min(gross, Number(campaign.commissionValue) || 0)
+      : Math.round((gross * Math.min(100, Number(campaign.commissionValue) || 0)) / 100);
+    if (campaign.budgetAmount != null) {
+      commission = Math.min(
+        commission,
+        Math.max(0, Number(campaign.budgetAmount) - Number(campaign.budgetSpent || 0)),
+      );
+    }
+    if (commission <= 0) return;
+    const inserted = await query(
+      `INSERT INTO "PromoterConversion"
+        (id, "campaignId", "shareCode", "orderId", "grossAmount", "commissionAmount", "ticketCount", status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+       ON CONFLICT ("orderId") DO NOTHING
+       RETURNING id`,
+      [createId(), campaign.id, shareCode, String(order.id), gross, commission, ticketCount || 1],
+    );
+    if (inserted.rows?.length) {
+      await query(
+        `UPDATE "PromoterCampaign" SET "budgetSpent" = "budgetSpent" + $2 WHERE id = $1`,
+        [campaign.id, commission],
+      );
+      await query(
+        `INSERT INTO commission_ledger(id,order_id,kind,amount_minor,reason)
+         VALUES($1,$2,'earned',$3,'Verified order payment') ON CONFLICT DO NOTHING`,
+        [createId(), String(order.id), Math.round(commission * 100)],
+      );
+    }
+  });
 }
 
 export async function promoterDashboard(req) {
@@ -517,6 +649,8 @@ export async function campaignReport(req, eventId) {
   await assertManager(req, eventId);
   const result = await q(
     `SELECT c.id, c.name, c."commissionType", c."commissionValue", c."windowDays", c.status,
+            c."budgetAmount", c."budgetSpent", c."endsAt", c."eligibleTicketTypeIds",
+            c."budgetAmount", c."budgetSpent", c."endsAt", c."eligibleTicketTypeIds",
             m.id AS "memberId", m."shareCode", m.email, m.status AS member_status,
             (SELECT COUNT(*)::int FROM "PromoterClick" k WHERE k."shareCode" = m."shareCode") AS clicks,
             (SELECT COUNT(*)::int FROM "PromoterConversion" v WHERE v."shareCode" = m."shareCode" AND v.status <> 'reversed') AS qualified_orders,
@@ -776,10 +910,12 @@ export async function addMedia(req, eventId, body) {
   await assertManager(req, eventId);
   const url = String(body.url || '').trim();
   if (!/^https:\/\//i.test(url) || url.length > 500) throw httpError(400, 'Use an https image link');
+  const mediaKind = body.mediaKind == null ? 'photo' : body.mediaKind;
+  if (!['photo', 'story'].includes(mediaKind)) throw httpError(400, 'Unsupported media type');
   const id = createId();
   await query(
-    `INSERT INTO "MediaAsset" (id, "eventId", "organizerUserId", "contributorUserId", url, caption, status)
-     VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
+    `INSERT INTO "MediaAsset" (id, "eventId", "organizerUserId", "contributorUserId", url, caption, status, "mediaKind")
+     VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)`,
     [
       id,
       String(eventId),
@@ -787,9 +923,10 @@ export async function addMedia(req, eventId, body) {
       body.contributorUserId != null ? Number(body.contributorUserId) : userIdOf(req),
       url,
       body.caption ? String(body.caption).slice(0, 160) : null,
+      mediaKind,
     ],
   );
-  return { id, status: 'pending' };
+  return { id, status: 'pending', mediaKind };
 }
 
 export async function moderateMedia(req, mediaId, status) {
@@ -798,7 +935,17 @@ export async function moderateMedia(req, mediaId, status) {
   if (!row) throw httpError(404, 'Photo not found');
   if (!isSuper(req)) await assertManager(req, row.eventId);
   const next = status === 'approved' ? 'approved' : 'removed';
-  await query(`UPDATE "MediaAsset" SET status = $2 WHERE id = $1`, [mediaId, next]);
+  await query(
+    `UPDATE "MediaAsset"
+     SET status = $2,
+         "expiresAt" = CASE
+           WHEN $2 = 'approved' AND "mediaKind" = 'story' AND status <> 'approved'
+             THEN NOW() + INTERVAL '24 hours'
+           ELSE "expiresAt"
+         END
+     WHERE id = $1`,
+    [mediaId, next],
+  );
   await audit(userIdOf(req), 'media_moderated', 'media', mediaId, { status: next });
   return { id: mediaId, status: next };
 }
@@ -806,10 +953,56 @@ export async function moderateMedia(req, mediaId, status) {
 export async function listMedia(eventId) {
   const result = await query(
     `SELECT id, url, caption, "createdAt" FROM "MediaAsset"
-     WHERE "eventId" = $1 AND status = 'approved' ORDER BY "createdAt" DESC LIMIT 24`,
+     WHERE "eventId" = $1 AND status = 'approved' AND "mediaKind" = 'photo'
+     ORDER BY "createdAt" DESC LIMIT 24`,
     [String(eventId)],
   );
   return result.rows || [];
+}
+
+export async function listEventStories(eventId) {
+  const result = await query(
+    `SELECT m.id, m.url, m.caption, m."createdAt", m."expiresAt"
+     FROM "MediaAsset" m
+     JOIN "Event" e ON e.id::text = m."eventId"
+     WHERE m."eventId" = $1
+       AND m."mediaKind" = 'story'
+       AND m.status = 'approved'
+       AND m."expiresAt" > NOW()
+       AND e."isPublished" = TRUE
+       AND COALESCE(to_jsonb(e)->>'listingStatus', 'published') NOT IN ('draft', 'unpublished')
+       AND COALESCE(to_jsonb(e)->>'visibility', 'public') NOT IN ('private', 'invite_only', 'circle')
+     ORDER BY m."createdAt" DESC
+     LIMIT 30`,
+    [String(eventId)],
+  );
+  return result.rows || [];
+}
+
+export async function updateEventMicrosite(req, eventId, body) {
+  await assertManager(req, eventId);
+  const settings = normalizeMicrosite(body);
+  if (!settings) throw httpError(400, 'Microsite settings are invalid');
+  try {
+    await query(
+      `INSERT INTO "EventMicrosite" ("eventId", slug, title, description, "coverImage", "themeColor", faqs)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+       ON CONFLICT ("eventId") DO UPDATE SET
+         slug = EXCLUDED.slug,
+         title = EXCLUDED.title,
+         description = EXCLUDED.description,
+         "coverImage" = EXCLUDED."coverImage",
+         "themeColor" = EXCLUDED."themeColor",
+         faqs = EXCLUDED.faqs,
+         "updatedAt" = NOW()`,
+      [String(eventId), settings.slug, settings.title, settings.description, settings.coverImage, settings.themeColor, JSON.stringify(settings.faqs)],
+    );
+  } catch (error) {
+    if (error?.code === '23505') throw httpError(409, 'This microsite slug is already in use');
+    throw error;
+  }
+  await audit(userIdOf(req), 'microsite_updated', 'event', eventId, { slug: settings.slug });
+  return settings;
 }
 
 export async function createPerk(req, body) {
@@ -978,7 +1171,7 @@ export async function assertPurchasable(eventId, sessionId) {
 
 export async function awardStampForOrder(orderId) {
   const order = await query(
-    `SELECT id, "eventId", "userId", status FROM "Order" WHERE id::text = $1`,
+    `SELECT o.id, o."eventId", o."userId", o.status FROM "Order" o WHERE o.id::text = $1 AND EXISTS (SELECT 1 FROM "ScanLog" s WHERE s."orderId"::text=o.id::text)`,
     [String(orderId)],
   );
   const row = order.rows?.[0];

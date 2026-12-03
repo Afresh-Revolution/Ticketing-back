@@ -329,15 +329,7 @@ export async function sendTicketEmail(ctx) {
     frontendBaseUrl: config.frontendBaseUrl,
     qrSrc: qrDataUrl ? 'cid:gatewav-entry' : '',
   });
-  let html=baseHtml;
-  let admissionHtml='';
-  if(hasInPerson)for(const [i,token] of (ctx.admissionTokens||[]).entries()){
-    const qr=await QRCode.toDataURL(token,{margin:4,width:240});
-    const cid=`gatewav-admission-${i+1}`;
-    attachments.push({filename:`admission-${i+1}.png`,content:qr.split(',')[1],content_type:'image/png',content_id:cid});
-    admissionHtml+=`<div style="padding:16px;text-align:center;background:white;color:#111"><p>Admission ${i+1} · present this code once</p><img width="240" height="240" alt="Admission QR" src="cid:${cid}"/><p>${escapeHtml(token)}</p></div>`;
-  }
-  if(admissionHtml)html=html.includes('</body>')?html.replace('</body>',admissionHtml+'</body>'):html+admissionHtml;
+  const html = baseHtml;
   let downloadable=html;
   for(const attachment of attachments)downloadable=downloadable.replaceAll(`cid:${attachment.content_id}`,`data:${attachment.content_type};base64,${attachment.content}`);
   attachments.push({filename:'gatewav-ticket.html',content:Buffer.from(downloadable).toString('base64'),content_type:'text/html'});

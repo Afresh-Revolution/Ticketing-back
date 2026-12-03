@@ -1,3 +1,4 @@
+import {awardStampForOrder} from '../gatewav2/organizer.js';
 import { query, transaction, createId } from '../../shared/config/db.js';
 import { assertCheckin } from '../gatewav2/access.js';
 
@@ -20,7 +21,11 @@ export async function verifyAdmission(req,res){
    if(count>=total||exact?.checked_in_at||exact&&exact.status!=='valid')return {valid:false,reason:'already_used',message:'Admission already used',scanCount:count,totalQuantity:total,remainingQuantity:Math.max(0,total-count)};
    const entitlement=exact||(await query(`SELECT * FROM admission_entitlements WHERE order_id=$1 AND status='valid' AND checked_in_at IS NULL AND ticket_type_id IN (SELECT id FROM "TicketType" WHERE COALESCE("deliveryMode",'in_person')<>'online') ORDER BY ticket_type_id,ordinal FOR UPDATE LIMIT 1`,[order.id])).rows[0];
    if(entitlement)await query("UPDATE admission_entitlements SET status='used',checked_in_at=now() WHERE id=$1",[entitlement.id]);
-   await query('INSERT INTO "ScanLog"(id,"orderId","eventId","scannedBy") VALUES($1,$2,$3,$4)',[createId(),order.id,order.eventId,String(req.userId??req.user?.id)]);
+   await query(
+    'INSERT INTO "ScanLog"(id,"orderId","eventId","scannedBy","offlineScanId") VALUES($1,$2,$3,$4,$5)',
+    [createId(),order.id,order.eventId,String(req.userId??req.user?.id),req.body?.offlineScanId||null],
+   );
+   await awardStampForOrder(order.id);
    return {valid:true,reason:'valid',message:'Admission confirmed',eventTitle:order.eventTitle,fullName:order.fullName,scanCount:count+1,scannedQuantity:count+1,totalQuantity:total,remainingQuantity:Math.max(0,total-count-1),fullyUsed:count+1>=total};
   });res.json(result);
  }catch(e){res.status(e.statusCode||500).json({valid:false,message:e.statusCode?e.message:'Could not verify this ticket. Try again.'});}

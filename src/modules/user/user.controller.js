@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { getPool, query } from '../../shared/config/db.js';
+import { getPool, query, transaction } from '../../shared/config/db.js';
 import { userPageModel } from './userPage/userPage.model.js';
 
 /** GET /api/user/orders - paid tickets for the signed-in user (by account id or purchase email) */
@@ -340,5 +340,25 @@ export async function registerPushToken(req, res) {
   } catch (err) {
     console.error('[user] push token:', err?.message || err);
     return res.status(500).json({ error: 'Could not save push token' });
+  }
+}
+
+export async function unregisterPushTokens(req, res) {
+  const userId = req.userId;
+  if (userId == null || userId === '') return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    await transaction(async () => {
+      await query('DELETE FROM push_tokens WHERE user_id = $1', [String(userId)]);
+      await query(
+        `UPDATE notification_deliveries
+         SET push_status = 'suppressed', locked_until = NULL
+         WHERE user_id = $1 AND push_status IN ('queued', 'retry')`,
+        [String(userId)],
+      );
+    });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error('[user] unregister push tokens:', err?.message || err);
+    return res.status(500).json({ error: 'Could not disable push notifications' });
   }
 }

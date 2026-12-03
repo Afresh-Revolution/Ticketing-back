@@ -5,6 +5,7 @@ import { query, transaction, createId } from '../../shared/config/db.js';
 import { config, getManualPaymentDetails } from '../../shared/config/env.js';
 import { initializeTransaction, verifyTransaction } from '../../shared/services/paystack.service.js';
 import { minorUnits, installmentAmount, validSignature, assertTransaction } from './paymentRules.js';
+import { generateTicketCode } from '../../shared/utils/generateTicket.js';
 
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const hash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -60,7 +61,7 @@ export async function confirmOrder(orderId, reference) {
     // Only legacy confirmations without the new access token may use the legacy verification path.
     if(order.access_token_hash)throw fail('Full verified payment is required before ticket issuance',409);
   }
-  const code = crypto.randomBytes(24).toString('hex');
+  const code = generateTicketCode();
   const updated = (await query(`UPDATE "Order" SET status='paid', "ticketCode"=COALESCE("ticketCode",$2),
     paid_minor=round("totalAmount"::numeric*100)::bigint, "updatedAt"=now() WHERE id=$1 RETURNING *`, [orderId, code])).rows[0];
   const items = (await query('SELECT * FROM "OrderItem" WHERE "orderId"=$1', [orderId])).rows;

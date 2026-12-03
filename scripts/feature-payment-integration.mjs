@@ -54,7 +54,21 @@ try{
   await query(`UPDATE "TicketType" SET "deliveryMode"='online' WHERE id=$1`,[event.ticket_id]);
   assert.equal((await scan()).reason,'online_only');
   await query(`UPDATE "TicketType" SET "deliveryMode"='in_person' WHERE id=$1`,[event.ticket_id]);
+  // Passport check-in evidence and benefit redemption use the same transaction.
+  const owner=(await query(`SELECT id FROM "User" WHERE id~'^[1-9][0-9]{0,8}$' LIMIT 1`)).rows[0];assert.ok(owner);
+  await query('UPDATE "Order" SET "userId"=$2 WHERE id=$1',[body.id,owner.id]);
+  const {awardStampForOrder}=await moduleAt('src/modules/gatewav2/organizer.js');
+  assert.equal(await awardStampForOrder(body.id),null,'Paid orders without check-in must not earn a stamp');
   assert.equal((await scan()).valid,true);
+  assert.equal(Number((await query('SELECT count(*) FROM "AttendanceStamp" WHERE "orderId"=$1',[body.id])).rows[0].count),1);
+  await awardStampForOrder(body.id);
+  assert.equal(Number((await query('SELECT count(*) FROM "AttendanceStamp" WHERE "orderId"=$1',[body.id])).rows[0].count),1);
+  const perkId=createId();
+  await query(`INSERT INTO "Perk"(id,"eventId","organizerUserId",title,quota,status) VALUES($1,$2,$3,'Rollback test benefit',1,'approved')`,[perkId,event.id,Number(owner.id)]);
+  const {redeemPerk}=await moduleAt('src/modules/gatewav2/community.js');
+  assert.equal((await redeemPerk({userId:Number(owner.id)},perkId)).redeemed,true);
+  await assert.rejects(redeemPerk({userId:Number(owner.id)},perkId),e=>e.statusCode===400);
+  assert.equal(Number((await query('SELECT "redeemedCount" FROM "Perk" WHERE id=$1',[perkId])).rows[0].redeemedCount),1);
   assert.equal((await scan()).reason,'already_used');
   await query(`UPDATE "Order" SET status='refund_review' WHERE id=$1`,[body.id]);
   await query(`INSERT INTO payment_resolutions(id,order_id,reason) VALUES($1,$2,'test_review')`,[createId(),body.id]);
