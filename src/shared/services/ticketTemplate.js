@@ -1,11 +1,12 @@
 import { getTicketDesign } from './ticketDesign.js';
+import { publicTicketBase } from './ticketAssets.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (value) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value) || 0);
 const safeUrl = (value) => /^https?:\/\//i.test(String(value || '')) ? String(value) : '';
 
 /** Pure rendering: no email delivery, environment access, or database queries. */
-export function renderTicketEmail(ctx, { frontendBaseUrl = 'https://gatewav.com', qrSrc = '' } = {}) {
+export function renderTicketEmail(ctx, { frontendBaseUrl = 'https://gatewav.com', qrSrc = '', eventImageSrc } = {}) {
   const title = ctx.eventTitle || 'Event';
   const items = (ctx.ticketItems?.length ? ctx.ticketItems : (ctx.ticketTypes || []).map((name) => ({ name }))).map((item) => ({
     ...item, quantity: Math.max(1, Number(item.quantity) || 1),
@@ -18,8 +19,8 @@ export function renderTicketEmail(ctx, { frontendBaseUrl = 'https://gatewav.com'
   const dateLabel = date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('en-NG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lagos' }) : 'Date to be announced';
   const timeLabel = ctx.eventStartTime ? `${String(ctx.eventStartTime).slice(0, 5)}${ctx.eventEndTime ? ` - ${String(ctx.eventEndTime).slice(0, 5)}` : ''} WAT` : '';
   const venue = onlineOnly ? 'Online event' : [ctx.eventVenue, ctx.eventLocation].filter(Boolean).join(' · ') || 'Venue to be announced';
-  const eventUrl = `${safeUrl(frontendBaseUrl) || 'https://gatewav.com'}/#/event/${encodeURIComponent(ctx.eventId || '')}`;
-  const image = safeUrl(ctx.eventImageUrl);
+  const eventUrl = `${publicTicketBase(frontendBaseUrl)}/#/event/${encodeURIComponent(ctx.eventId || '')}`;
+  const image = eventImageSrc === 'cid:gatewav-event' ? eventImageSrc : safeUrl(ctx.eventImageUrl);
   const selection = items.map((item) => `${item.quantity} × ${item.name || 'Ticket'}`).join(' · ') || 'Event admission';
   const qr = !onlineOnly && ctx.ticketCode;
   const label = 'font-size:10px;font-weight:700;letter-spacing:2px;';

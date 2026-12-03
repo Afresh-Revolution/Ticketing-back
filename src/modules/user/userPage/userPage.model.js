@@ -4,8 +4,8 @@ import { normalizeBuyerEmail } from '../../../shared/utils/email.js';
 export const userPageModel = {
   async getProfile(userId) {
     const { rows } = await query(
-      'SELECT id, email, name, "createdAt" FROM "User" WHERE id = $1',
-      [userId]
+      'SELECT id, email, name, "createdAt" FROM "User" WHERE id::text = $1::text',
+      [String(userId)]
     );
     return rows[0] ?? null;
   },
@@ -77,11 +77,11 @@ export const userPageModel = {
        JOIN "Event" e ON e.id = o."eventId"
        WHERE o.status = 'paid'
          AND (
-           o."userId" = $1
-           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2 AND (($3::boolean AND $1 = 0) OR EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true)))
+           o."userId"::text = $1::text
+           OR ($2::text <> '' AND LOWER(TRIM(o.email)) = $2 AND (($3::boolean AND $1::text = '0') OR EXISTS (SELECT 1 FROM "User" u WHERE u.id::text=$1::text AND u."emailVerified"=true)))
          )
        ORDER BY o."createdAt" DESC`,
-      [userId, normalizedEmail, isSystemAdmin]
+      [String(userId), normalizedEmail, isSystemAdmin]
     );
     const orders = [];
     for (const r of rows) {

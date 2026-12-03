@@ -1,3 +1,4 @@
+import { loadTicketImage, standaloneTicketHtml } from './ticketAssets.js';
 import { query } from '../config/db.js';
 import { renderTicketEmail } from './ticketTemplate.js';
 import { Resend } from "resend";
@@ -325,13 +326,15 @@ export async function sendTicketEmail(ctx) {
     // Resend v3 passes API attachment keys through without camel-case mapping.
     content_id: 'gatewav-entry',
   }] : [];
+  const eventImage = await loadTicketImage(ctx.eventImageUrl);
+  if (eventImage) attachments.push(eventImage);
   const { subject, html: baseHtml, text } = renderTicketEmail(ctx, {
     frontendBaseUrl: config.frontendBaseUrl,
     qrSrc: qrDataUrl ? 'cid:gatewav-entry' : '',
+    eventImageSrc: eventImage ? 'cid:gatewav-event' : undefined,
   });
   const html = baseHtml;
-  let downloadable=html;
-  for(const attachment of attachments)downloadable=downloadable.replaceAll(`cid:${attachment.content_id}`,`data:${attachment.content_type};base64,${attachment.content}`);
+  const downloadable = standaloneTicketHtml(html, attachments);
   attachments.push({filename:'gatewav-ticket.html',content:Buffer.from(downloadable).toString('base64'),content_type:'text/html'});
   if(!config.resend.apiKey)throw new Error('Ticket delivery is waiting for email provider configuration');
   return sendEmail({ to: ctx.to, subject, html, text, attachments, deliveryJob:ctx.deliveryJob });

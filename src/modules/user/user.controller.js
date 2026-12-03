@@ -58,8 +58,11 @@ export async function getMyOrders(req, res) {
     }));
     return res.json(list);
   } catch (err) {
-    console.error('[user.controller] getMyOrders:', err?.message || err);
-    return res.json([]);
+    console.error('[user.controller] getMyOrders:', err?.code, err?.message || err);
+    return res.status(503).json({
+      error: 'Unable to load your tickets right now. Please try again.',
+      code: 'TICKETS_UNAVAILABLE',
+    });
   }
 }
 
