@@ -259,12 +259,8 @@ export async function updateEvent(req, res) {
     const createdBy = event.createdBy;
 
     const ownsEvent = createdBy != null && String(createdBy) === String(userId);
-    const superAdminOwnsNullEvent = isSuperAdmin && (createdBy == null || String(createdBy) === '0');
     if (!isSuperAdmin && !ownsEvent) {
       return res.status(403).json({ error: 'You can only edit events you created' });
-    }
-    if (isSuperAdmin && !ownsEvent && !superAdminOwnsNullEvent) {
-      return res.status(403).json({ error: 'Super admin can only edit their own events, not another admin\'s' });
     }
 
     const previousEvent = await eventModel.findById(eventId);
@@ -352,8 +348,13 @@ export async function setTrending(req, res) {
 /** DELETE /api/events/:id - only owner or superadmin can delete */
 export async function deleteEvent(req, res) {
   try {
+    const isSuperAdmin =
+      req.userRole === 'superadmin' ||
+      req.user?.role === 'superadmin' ||
+      req.userId === 0 ||
+      String(req.userId) === '0';
     const deleted = await eventModel.delete(req.params.id, {
-      isSuperAdmin: req.userRole === 'superadmin',
+      isSuperAdmin,
       userId: req.userId,
     });
     if (!deleted) return res.status(404).json({ error: 'Event not found' });

@@ -74,7 +74,7 @@ export async function getMyOrders(req, res) {
 export async function deleteMyOrder(req, res) {
   try {
     const userId = req.userId;
-    if (userId == null || userId === '' || Number(userId) === 0) {
+    if (userId == null || userId === '') {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
@@ -83,7 +83,8 @@ export async function deleteMyOrder(req, res) {
       return res.status(400).json({ error: 'Order id is required' });
     }
 
-    const profile = await userPageModel.getProfile(userId);
+    const isSystemAdmin = Number(userId) === 0 && (req.user?.role === 'superadmin' || req.userRole === 'superadmin');
+    const profile = isSystemAdmin ? null : await userPageModel.getProfile(userId);
     const userEmail = String(profile?.email ?? req.user?.email ?? '')
       .trim()
       .toLowerCase();
@@ -91,7 +92,7 @@ export async function deleteMyOrder(req, res) {
       return res.status(400).json({ error: 'Account email not found' });
     }
 
-    await userPageModel.linkGuestOrdersToUser(userId, userEmail);
+    if (!isSystemAdmin) await userPageModel.linkGuestOrdersToUser(userId, userEmail);
 
     const financial = await query('SELECT 1 FROM payment_attempts WHERE order_id=$1 LIMIT 1',[orderId]);
     if(financial.rows.length)return res.status(409).json({error:'Orders with payment history must be retained. Contact support for refund or cancellation.'});

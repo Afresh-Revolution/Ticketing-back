@@ -372,10 +372,16 @@ router.get('/og-default.png', publicLimit, (_req, res) => {
   res.set('Cache-Control', 'public, max-age=86400');
   res.type('image/png').send(renderDefaultOgPng());
 });
+function requestOrigin(req) {
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  if (!host) return canonicalApiBase();
+  const proto = /^localhost\b|^127\.0\.0\.1\b/i.test(host) ? (req.protocol || 'http') : 'https';
+  return `${proto}://${host}`;
+}
 router.get('/events/:id/share', publicLimit, asyncRoute(async (req, res) => {
   const event = await publicEventDetail(req.params.id);
   if (!event) return res.status(404).type('html').send('<p>Event not found</p>');
-  const canonical = `${canonicalApiBase()}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
+  const canonical = `${requestOrigin(req)}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
   res.type('html').send(shareHtml(event, canonical));
 }));
 router.get('/microsites/:slug', publicLimit, asyncRoute(async (req, res) => {

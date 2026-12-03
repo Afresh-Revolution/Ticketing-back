@@ -413,7 +413,11 @@ export async function listPublicMicrositeSlugs() {
 }
 
 export function frontendBase() {
-  return (process.env.FRONTEND_BASE_URL || process.env.FRONTEND_URL || 'https://gatewav.com').replace(/\/$/, '');
+  const raw = (process.env.FRONTEND_BASE_URL || process.env.FRONTEND_URL || 'https://gatewav.com').replace(/\/$/, '');
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)\b/i.test(raw) && process.env.NODE_ENV === 'production') {
+    return 'https://gatewav.com';
+  }
+  return raw;
 }
 
 export function canonicalApiBase() {
@@ -427,7 +431,7 @@ export function micrositeHtml(result, canonicalUrl) {
 export function shareHtml(event, canonicalUrl) {
   const base = frontendBase();
   const apiBase = canonicalApiBase();
-  const url = `${base}/#/event/${encodeURIComponent(event.id)}`;
+  const url = `${base}/event/${encodeURIComponent(event.id)}`;
   const canonical = canonicalUrl || `${apiBase}/api/gatewav2/events/${encodeURIComponent(event.id)}/share`;
   const defaultImage = process.env.GATEWAV_DEFAULT_OG_IMAGE || `${apiBase}/api/gatewav2/og-default.png`;
   const image = resolveOgImage(

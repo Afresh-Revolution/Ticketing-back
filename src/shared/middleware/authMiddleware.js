@@ -14,7 +14,12 @@ export async function authMiddleware(req, res, next) {
   try {
     const decoded = jwt.verify(token, config.jwtSecret);
     const decodedId = decoded.userId ?? decoded.id;
-    if (decoded.role === 'superadmin' && (decodedId === 0 || decodedId === '0')) {
+    const isSyntheticSuperAdmin =
+      decoded.role === 'superadmin' &&
+      (decodedId === 0 || decodedId === '0' || decodedId == null);
+    if (isSyntheticSuperAdmin) {
+      req.userId = 0;
+      req.userRole = 'superadmin';
       req.user = {
         id: 0,
         email: decoded.email || config.superAdminEmail,
@@ -24,12 +29,14 @@ export async function authMiddleware(req, res, next) {
       return next();
     }
     const { rows } = await query(
-      'SELECT id, email, name, role FROM "User" WHERE id = $1',
-      [decoded.userId]
+      'SELECT id, email, name, role FROM "User" WHERE id::text = $1::text',
+      [String(decodedId)]
     );
     const user = rows[0];
     if (!user) return res.status(401).json({ error: 'User not found' });
     req.user = user;
+    req.userId = user.id;
+    req.userRole = user.role || decoded.role || 'user';
     next();
   } catch {
     return res.status(401).json({ error: 'Invalid or expired token' });
@@ -58,16 +65,30 @@ export function optionalAuth(req, res, next) {
       return next();
     }
     try {
+      const decodedId = decoded.userId ?? decoded.id;
+      if (decoded.role === 'superadmin' && (decodedId === 0 || decodedId === '0' || decodedId == null)) {
+        req.userId = 0;
+        req.userRole = 'superadmin';
+        req.user = {
+          id: 0,
+          email: decoded.email || config.superAdminEmail,
+          name: decoded.name || 'Super Admin',
+          role: 'superadmin'
+        };
+        return next();
+      }
       const { rows } = await query(
-        'SELECT id, email, name, role FROM "User" WHERE id = $1',
-        [decoded.userId]
+        'SELECT id, email, name, role FROM "User" WHERE id::text = $1::text',
+        [String(decodedId)]
       );
       const user = rows[0] ?? null;
       req.user = user;
-      req.userId = user?.id ?? decoded.userId;
+      req.userId = user?.id ?? decodedId;
+      req.userRole = user?.role ?? decoded.role ?? 'user';
     } catch {
       req.user = null;
       req.userId = null;
+      req.userRole = null;
     }
     next();
   });

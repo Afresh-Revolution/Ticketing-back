@@ -7,14 +7,15 @@ export function optionalAuth(req, res, next) {
   if (!token) return next();
   try {
     const payload = jwt.verify(token, config.jwtSecret);
-    const resolvedUserId = payload.userId ?? payload.id ?? null;
+    const role = payload.role || 'user';
+    const resolvedUserId = payload.userId ?? payload.id ?? (role === 'superadmin' ? 0 : null);
     req.userId = resolvedUserId;
-    req.userRole = payload.role || 'user';
+    req.userRole = role;
     req.user = {
       id: resolvedUserId,
       role: req.userRole,
-      email: payload.email ?? null,
-      name: payload.name ?? null,
+      email: payload.email ?? (role === 'superadmin' ? config.superAdminEmail : null),
+      name: payload.name ?? (role === 'superadmin' ? 'Super Admin' : null),
     };
     next();
   } catch {
@@ -34,14 +35,15 @@ export function requireAuth(req, res, next) {
   }
   try {
     const payload = jwt.verify(token, config.jwtSecret);
-    const resolvedUserId = payload.userId ?? payload.id ?? null;
+    const role = payload.role || 'user';
+    const resolvedUserId = payload.userId ?? payload.id ?? (role === 'superadmin' ? 0 : null);
     req.userId = resolvedUserId;
-    req.userRole = payload.role || 'user';
+    req.userRole = role;
     req.user = {
       id: resolvedUserId,
       role: req.userRole,
-      email: payload.email ?? null,
-      name: payload.name ?? null,
+      email: payload.email ?? (role === 'superadmin' ? config.superAdminEmail : null),
+      name: payload.name ?? (role === 'superadmin' ? 'Super Admin' : null),
     };
     next();
   } catch {
