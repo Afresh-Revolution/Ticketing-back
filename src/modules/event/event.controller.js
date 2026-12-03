@@ -2,13 +2,13 @@ import { eventModel, normalizeEventImageUrls } from './event.model.js';
 import { config } from '../../shared/config/env.js';
 import { query } from '../../shared/config/db.js';
 import {
-  deleteImageFromCloudinary,
-  extractCloudinaryPublicId,
   isCloudinaryConfigured,
   uploadImageBufferToCloudinary,
   uploadVideoBufferToCloudinary,
   isEventMediaUpload,
   isVideoUpload,
+  collectEventMediaUrls,
+  deleteMediaUrlsFromCloudinary,
 } from '../../shared/services/cloudinary.service.js';
 import * as merchModel from '../merch/merch.model.js';
 
@@ -247,6 +247,12 @@ export async function update(req, res, next) {
     }
 
     const full = await eventModel.findById(req.params.id);
+    const previousMediaUrls = collectEventMediaUrls(existing);
+    const nextMediaUrls = new Set(collectEventMediaUrls(full || event));
+    const removedMediaUrls = previousMediaUrls.filter((url) => !nextMediaUrls.has(url));
+    if (removedMediaUrls.length) {
+      await deleteMediaUrlsFromCloudinary(removedMediaUrls);
+    }
     res.json(full || event);
   } catch (e) {
     next(e);
@@ -264,21 +270,11 @@ export async function remove(req, res, next) {
       if (!ownsEvent) return res.status(403).json({ error: 'You can only delete events you created' });
     }
 
-    const cloudinaryPublicId = extractCloudinaryPublicId(event.imageUrl);
-    if (cloudinaryPublicId) {
-      if (!isCloudinaryConfigured()) {
-        return res.status(500).json({
-          error: 'Cloudinary is not configured. Cannot delete event image.',
-        });
-      }
-      const imageDeleteResult = await deleteImageFromCloudinary(cloudinaryPublicId);
-      const okResults = new Set(['ok', 'not found']);
-      if (!okResults.has(String(imageDeleteResult?.result || '').toLowerCase())) {
-        return res.status(500).json({ error: 'Failed to delete image from Cloudinary' });
-      }
+    const deleted = await eventModel.delete(req.params.id);
+    const mediaUrls = collectEventMediaUrls(deleted || event);
+    if (mediaUrls.length) {
+      await deleteMediaUrlsFromCloudinary(mediaUrls);
     }
-
-    await eventModel.delete(req.params.id);
     res.status(204).send();
   } catch (e) {
     next(e);

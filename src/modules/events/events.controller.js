@@ -5,6 +5,8 @@ import {
   uploadVideoBufferToCloudinary,
   isEventMediaUpload,
   isVideoUpload,
+  collectEventMediaUrls,
+  deleteMediaUrlsFromCloudinary,
 } from '../../shared/services/cloudinary.service.js';
 import { eventModel } from '../event/event.model.js';
 import * as merchModel from '../merch/merch.model.js';
@@ -262,6 +264,9 @@ export async function updateEvent(req, res) {
       return res.status(403).json({ error: 'Super admin can only edit their own events, not another admin\'s' });
     }
 
+    const previousEvent = await eventModel.findById(eventId);
+    const previousMediaUrls = collectEventMediaUrls(previousEvent);
+
     const updated = await eventModel.update(eventId, {
       title: body.title,
       description: body.description,
@@ -285,6 +290,11 @@ export async function updateEvent(req, res) {
     if (!updated) return res.status(404).json({ error: 'Event not found' });
     await saveEventMerch(eventId, body.merch);
     const full = (await eventModel.findById(eventId)) || updated;
+    const nextMediaUrls = new Set(collectEventMediaUrls(full));
+    const removedMediaUrls = previousMediaUrls.filter((url) => !nextMediaUrls.has(url));
+    if (removedMediaUrls.length) {
+      await deleteMediaUrlsFromCloudinary(removedMediaUrls);
+    }
 
     return res.json({
       ...full,
@@ -344,6 +354,10 @@ export async function deleteEvent(req, res) {
       userId: req.userId,
     });
     if (!deleted) return res.status(404).json({ error: 'Event not found' });
+    const mediaUrls = collectEventMediaUrls(deleted);
+    if (mediaUrls.length) {
+      await deleteMediaUrlsFromCloudinary(mediaUrls);
+    }
     return res.json({ message: 'Deleted' });
   } catch (err) {
     if (err.status === 403) return res.status(403).json({ error: err.message });

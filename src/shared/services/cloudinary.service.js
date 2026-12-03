@@ -107,3 +107,64 @@ export async function deleteVideoFromCloudinary(publicId) {
   if (!publicId) return { result: 'not_found' };
   return cloudinary.uploader.destroy(publicId, { resource_type: 'video' });
 }
+
+export function extractCloudinaryAsset(mediaUrl) {
+  const publicId = extractCloudinaryPublicId(mediaUrl);
+  if (!publicId) return null;
+  const lower = String(mediaUrl).toLowerCase();
+  const isVideo = lower.includes('/video/upload/') || isVideoUpload({ originalname: lower.split('?')[0] });
+  return { publicId, resourceType: isVideo ? 'video' : 'image' };
+}
+
+export function collectEventMediaUrls(event) {
+  if (!event || typeof event !== 'object') return [];
+  const urls = [];
+  if (typeof event.imageUrl === 'string' && event.imageUrl.trim()) {
+    urls.push(event.imageUrl.trim());
+  }
+  if (Array.isArray(event.imageUrls)) {
+    for (const url of event.imageUrls) {
+      if (typeof url === 'string' && url.trim()) urls.push(url.trim());
+    }
+  }
+  if (Array.isArray(event.sponsors)) {
+    for (const sponsor of event.sponsors) {
+      if (typeof sponsor?.imageUrl === 'string' && sponsor.imageUrl.trim()) {
+        urls.push(sponsor.imageUrl.trim());
+      }
+    }
+  }
+  return [...new Set(urls)];
+}
+
+export async function deleteMediaUrlsFromCloudinary(urls) {
+  const assets = [];
+  const seen = new Set();
+  for (const url of urls || []) {
+    const asset = extractCloudinaryAsset(url);
+    if (!asset) continue;
+    const key = `${asset.resourceType}:${asset.publicId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    assets.push(asset);
+  }
+  if (!assets.length) return [];
+  if (!isCloudinaryConfigured()) {
+    console.warn('[cloudinary] Skipping media deletion because Cloudinary is not configured');
+    return [];
+  }
+  return Promise.all(
+    assets.map(async ({ publicId, resourceType }) => {
+      try {
+        const res =
+          resourceType === 'video'
+            ? await deleteVideoFromCloudinary(publicId)
+            : await deleteImageFromCloudinary(publicId);
+        return { publicId, resourceType, result: res?.result || 'unknown' };
+      } catch (err) {
+        console.error(`[cloudinary] Failed to delete ${resourceType} ${publicId}:`, err?.message || err);
+        return { publicId, resourceType, result: 'error' };
+      }
+    }),
+  );
+}
