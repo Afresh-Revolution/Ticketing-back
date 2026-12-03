@@ -18,7 +18,7 @@ const limit=(name,fallback)=>{const n=Number(process.env[name]);return Number.is
 const uid=req=>{const id=String(req.userId??'');if(!id||id.length>128)throw fail(401,'Sign in to use WAVI');return id;};
 function card(e){return{id:String(e.id),title:String(e.title).slice(0,200),city:String(e.city||e.location||'').slice(0,200),date:e.date,startingPrice:e.purchasable?e.startingPrice:null,currency:'NGN',availability:e.availability,priceBasis:e.priceBasis};}
 export const waviServices={
- async search(args){const result=await searchEvents({...args,page:1,pageSize:6});return{events:result.events.map(card),total:result.total};},
+ async search(args){const result=await searchEvents({...args,page:1,pageSize:25});return{events:result.events.map(card),total:result.total};},
  async event(id){const result=await searchEvents({ids:id,page:1,pageSize:1});return result.events[0]?card(result.events[0]):null;}
 };
 router.get('/status',(_req,res)=>res.json({enabled:enabled(),playDraftGenerationEnabled:playDraftsEnabled(),capabilities:['event_discovery','watchlist_controls','organizer_event_summary',...(playDraftsEnabled()?['organizer_quiz_drafts']:[])],retentionDays:7}));
@@ -169,6 +169,7 @@ router.post('/chat',wrap(async(req,res)=>{
   await query("UPDATE wavi_requests SET status='completed',response=CASE WHEN message IS NULL THEN NULL ELSE $2::jsonb END,finished_at=now() WHERE id=$1",[reservation.id,JSON.stringify(answer)]);
   res.set('Cache-Control','no-store').json(answer);
  }catch(e){
+  console.error('[wavi] Chat failed:',e.code||'request_failed',e.message);
   await query("UPDATE wavi_requests SET status='failed',error_code=$2,finished_at=now() WHERE id=$1",[reservation.id,String(e.code||'request_failed').slice(0,80)]);
   res.status(503).json({error:'WAVI could not complete that search. Please try a more specific request or use event search.'});
  }

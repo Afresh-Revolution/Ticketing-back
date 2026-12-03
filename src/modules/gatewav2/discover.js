@@ -240,7 +240,7 @@ export async function searchEvents(params) {
       /* cancelled still listed unless a caller asks to hide them */
     }
     if (city) {
-      const blob = `${row.citySlug || ''} ${row.location || ''} ${row.venue || ''}`.toLowerCase();
+      const blob = `${row.city || ''} ${row.citySlug || ''} ${row.location || ''} ${row.venue || ''}`.toLowerCase();
       if (row.citySlug?.toLowerCase() !== city && !blob.includes(city.replace(/-/g, ' ')) && !blob.includes(city)) {
         return false;
       }
