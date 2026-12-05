@@ -339,6 +339,8 @@ export async function registerPushToken(req, res) {
       email,
       userId: req.userId ?? req.user?.id ?? null,
       trendingEnabled: req.body?.trendingEnabled !== false,
+      appVersion: req.body?.appVersion,
+      platform: req.body?.platform,
     });
     return res.json({ ok: true });
   } catch (err) {

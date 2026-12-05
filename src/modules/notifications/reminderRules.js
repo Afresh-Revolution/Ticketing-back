@@ -33,5 +33,5 @@ export function reminderDecision(reminder,data,now=new Date()){
   }
  }
  if(start&&start>now&&!['cancelled','postponed'].includes(data.status)&&start-now<=reminder.lead_minutes*60000)actions.push({kind:'event_reminder',version:data.startsAt,text:`Your event is coming up. Scheduled start: ${start.toLocaleString('en-GB',{timeZone:data.timezone})} (${data.timezone}).`});
- return{actions,complete:data.status==='completed'||data.status==='cancelled'||Boolean(start&&start<=now&&data.status!=='postponed')};
+ return{actions,complete:['completed','cancelled','postponed'].includes(data.status)||Boolean(start&&start<=now&&data.status!=='postponed')};
 }

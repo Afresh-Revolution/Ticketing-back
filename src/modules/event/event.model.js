@@ -86,6 +86,7 @@ function rowToEvent(row) {
     price: row.price,
     currency: row.currency,
     isTrending: row.isTrending,
+    listingStatus: row.listingStatus || 'published',
     location: row.location,
     eventType: row.eventType || 'in-person',
     streamUrl: row.streamUrl ?? null,
@@ -107,6 +108,41 @@ function resolveTicketType(ticket) {
   if (explicit === 'reservation' || explicit === 'free' || explicit === 'paid') return explicit;
   const price = Number(ticket?.price) || 0;
   return price === 0 ? 'free' : 'paid';
+}
+
+async function assertTicketTypesCanBeSaved(eventId, tickets) {
+  if (!Array.isArray(tickets)) return;
+  const reservations = tickets.filter((ticket) => resolveTicketType(ticket) === 'reservation');
+  if (!reservations.length) return;
+  const hasPaidTicketInPayload = tickets.some((ticket) => resolveTicketType(ticket) === 'paid');
+  if (hasPaidTicketInPayload) {
+    throw Object.assign(new Error('An event cannot offer paid tickets and reservation-only tickets at the same time.'), { statusCode: 409 });
+  }
+  if (eventId == null) return;
+  const paidSales = await query(
+    `SELECT 1 FROM "TicketType" tt
+     WHERE tt."eventId"::text = $1 AND tt.type = 'paid'
+       AND EXISTS (
+         SELECT 1 FROM "OrderItem" oi JOIN "Order" o ON o.id = oi."orderId"
+         WHERE oi."ticketTypeId"::text = tt.id::text
+           AND LOWER(TRIM(COALESCE(o.status, ''))) IN ('paid','partially_paid','completed','success','changed','true')
+       ) LIMIT 1`,
+    [String(eventId)],
+  );
+  if (paidSales.rows.length) {
+    throw Object.assign(new Error('This event has paid tickets sold; reservation tickets cannot replace them.'), { statusCode: 409 });
+  }
+  const paidWalkIns = await query(
+    `SELECT 1 FROM "WalkInSale" w
+     JOIN "TicketType" tt ON tt."eventId"::text=w."eventId"::text
+      AND LOWER(REGEXP_REPLACE(TRIM(tt.name), '[^a-z0-9]+', '', 'g')) = LOWER(REGEXP_REPLACE(TRIM(w."ticketType"), '[^a-z0-9]+', '', 'g'))
+     WHERE w."eventId"::text=$1 AND tt.type='paid'
+       AND LOWER(TRIM(COALESCE(w.status,''))) IN ('paid','completed','success','changed','true')
+     LIMIT 1`, [String(eventId)],
+  ).catch((error) => error?.code === '42P01' ? { rows: [] } : Promise.reject(error));
+  if (paidWalkIns.rows.length) {
+    throw Object.assign(new Error('This event has paid tickets sold; reservation tickets cannot replace them.'), { statusCode: 409 });
+  }
 }
 
 function resolveDeliveryMode(ticket, eventType) {
@@ -393,6 +429,7 @@ export const eventModel = {
     return event;
   },
   async create(data) {
+    await assertTicketTypesCanBeSaved(null, data.ticketTypes);
     const now = new Date().toISOString();
     const imageUrls = normalizeEventImageUrls(data.imageUrls, data.imageUrl);
     const imageUrl = imageUrls[0] ?? null;
@@ -473,6 +510,7 @@ export const eventModel = {
     return rowToEvent(rows[0]);
   },
   async update(id, data) {
+    await assertTicketTypesCanBeSaved(id, data.ticketTypes);
     const fields = [];
     const values = [];
     let i = 1;
@@ -515,6 +553,7 @@ export const eventModel = {
       price: 'price',
       currency: 'currency',
       isTrending: 'isTrending',
+      listingStatus: 'listingStatus',
       location: 'location',
       eventType: 'eventType',
       streamUrl: 'streamUrl',

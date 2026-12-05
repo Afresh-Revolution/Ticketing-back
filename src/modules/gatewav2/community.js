@@ -558,11 +558,9 @@ export async function notifyCircleMembers(circleId, exceptUserId, payload) {
     `SELECT u.email
      FROM "CircleMembership" m
      JOIN "User" u ON u.id::text = m."userId"::text
-     LEFT JOIN "NotificationPreference" p ON p."userId"::text = m."userId"::text
      WHERE m."circleId" = $1
        AND m.status = 'active'
-       AND m."userId"::text <> $2
-       AND COALESCE(p.reminders, TRUE) = TRUE`,
+       AND m."userId"::text <> $2`,
     [circleId, String(exceptUserId)],
   ).catch(() => ({ rows: [] }));
   for (const member of members.rows || []) {

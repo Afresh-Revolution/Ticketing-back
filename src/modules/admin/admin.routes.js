@@ -34,6 +34,7 @@ router.patch('/events/:eventId', requireAuth, adminController.patchAdminEvent);
 router.put('/events/:eventId', requireAuth, adminController.patchAdminEvent);
 router.post('/events/:eventId/ticket-adjustments', requireAuth, adminController.incrementEventTicketSold);
 router.patch('/events/:eventId/visibility', requireAuth, adminController.patchEventVisibility);
+router.patch('/events/:eventId/postponed', requireAuth, adminController.patchEventPostponed);
 router.get('/events/:eventId', requireAuth, adminController.getAdminEvent);
 router.get('/withdraw', requireAuth, adminController.getWithdrawPage);
 router.post('/withdraw/:eventId', requireAuth, adminController.createWithdrawal);

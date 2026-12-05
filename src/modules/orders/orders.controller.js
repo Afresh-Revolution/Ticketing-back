@@ -142,7 +142,7 @@ async function calculateOrderItems(eventId, items) {
   if([...requestedByTicketId.values()].reduce((sum,n)=>sum+n,0)>100)throw Object.assign(new Error('Maximum 100 tickets per order'),{statusCode:400});
   const ticketTypeIds = [...requestedByTicketId.keys()];
   const { rows: ticketRows } = await query(
-    `SELECT tt."id", tt."name", tt."price", tt."quantity",tt.sales_from,tt.sales_until,
+    `SELECT tt."id", tt."name", tt."price", tt."quantity", tt.type, tt.sales_from,tt.sales_until,
             COALESCE(sold."sold", 0)::int AS "sold"
      FROM "TicketType" tt
      LEFT JOIN (
@@ -181,6 +181,7 @@ async function calculateOrderItems(eventId, items) {
   let originalAmount = 0;
   let quantityDiscountAmount = 0;
   const pricedItems = ticketRows.map((ticket) => {
+    if (ticket.type === 'reservation') throw Object.assign(new Error('Reservations are not sold as tickets. Contact the organizer to reserve.'), { statusCode: 400 });
     if((ticket.sales_from&&new Date(ticket.sales_from)>new Date())||(ticket.sales_until&&new Date(ticket.sales_until)<=new Date()))throw Object.assign(new Error('This ticket tier is not currently on sale'),{statusCode:409});
     const ticketTypeId = String(ticket.id);
     const quantity = requestedByTicketId.get(ticketTypeId);
@@ -275,7 +276,7 @@ async function fulfillPaidOrder(order, reference) {
 /** Reject ticket purchases after the event's last day (endDate/recurrenceUntil, else date). */
 async function assertEventOnSale(eventId) {
   const result = await query(
-    `SELECT id, date, "endDate", "isRecurring", "recurrenceUntil"
+    `SELECT id, date, "endDate", "isRecurring", "recurrenceUntil", "listingStatus"
      FROM "Event" WHERE id::text = $1 LIMIT 1`,
     [String(eventId)]
   ).catch((e) => {
@@ -295,6 +296,9 @@ async function assertEventOnSale(eventId) {
     const err = new Error('Event not found');
     err.statusCode = 404;
     throw err;
+  }
+  if (event.listingStatus === 'postponed') {
+    throw Object.assign(new Error('This event has been postponed. Ticket sales are paused.'), { statusCode: 409 });
   }
   const ref =
     (event.isRecurring && event.recurrenceUntil) || event.endDate || event.date;
@@ -389,6 +393,17 @@ export async function createOrder(req, res) {
     await assertEventOnSale(eventId);
     const { assertPurchasable, rememberCheckout } = await import('../gatewav2/organizer.js');
     await assertPurchasable(eventId, req.body?.sessionId);
+
+    const requestedTypeIds = items.map((item) => String(item?.ticketTypeId || item?.ticketId || '')).filter(Boolean);
+    if (requestedTypeIds.length) {
+      const requestedTypes = await query(
+        `SELECT id, type FROM "TicketType" WHERE "eventId"::text=$1 AND id::text=ANY($2::text[])`,
+        [String(eventId), requestedTypeIds],
+      );
+      if (requestedTypes.rows.some((ticket) => ticket.type === 'reservation')) {
+        return res.status(400).json({ error: 'Reservations are not sold as tickets. Contact the organizer to reserve.' });
+      }
+    }
 
     const itemPricing = await calculateOrderItems(eventId, items);
     const coupon = couponCode

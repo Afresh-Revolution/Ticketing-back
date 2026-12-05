@@ -1,5 +1,6 @@
 import playRoutes from './modules/play/playRoutes.js';
 import notificationRoutes from './modules/notifications/notificationRoutes.js';
+import appUpdateRoutes from './modules/appUpdate/appUpdate.routes.js';
 import {startNotificationWorker} from './modules/notifications/notificationService.js';
 import waviRoutes, {startWaviMaintenance} from './modules/wavi/waviRoutes.js';
 import waiverRoutes from './modules/promotions/waiverRoutes.js';
@@ -93,6 +94,7 @@ app.use("/api/wavi",waviRoutes);
 app.use("/api/play",playRoutes);
 app.use("/api/promotions/first-event",waiverRoutes);
 app.use("/api/notifications",notificationRoutes);
+app.use('/api/app-update',appUpdateRoutes);
 
 app.get("/robots.txt", (_req, res) => {
   const origin = (process.env.PUBLIC_API_ORIGIN || "https://ticketing-back.onrender.com").replace(/\/$/, "");

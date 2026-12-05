@@ -441,6 +441,17 @@ export async function ensurePushTokenSchema() {
       )
     `);
     await query(`CREATE INDEX IF NOT EXISTS push_tokens_email_idx ON push_tokens (email)`);
+    await query('ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS app_version TEXT');
+    await query('ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS platform TEXT');
+    await query(`
+      CREATE TABLE IF NOT EXISTS app_update_releases (
+        platform TEXT NOT NULL CHECK (platform IN ('ios','android')),
+        version TEXT NOT NULL,
+        available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        store_url TEXT NOT NULL,
+        PRIMARY KEY (platform,version)
+      )
+    `);
   } catch (err) {
     console.warn('[db] ensurePushTokenSchema:', err.message);
   }

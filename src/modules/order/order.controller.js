@@ -157,6 +157,21 @@ export async function create(req, res, next) {
     if (!eventRow) {
       return res.status(404).json({ error: "Event not found" });
     }
+    if (eventRow.listingStatus === 'postponed') {
+      return res.status(409).json({ error: 'This event has been postponed. Ticket sales are paused.' });
+    }
+    const selectedIds = (Array.isArray(items) ? items : []).map((item) => String(item?.ticketTypeId || item?.ticketTypeID || item?.ticketId || item?.id || '')).filter(Boolean);
+    const selectedNames = (Array.isArray(items) ? items : []).map((item) => String(item?.ticketType || item?.ticketName || item?.name || '').trim().toLowerCase()).filter(Boolean);
+    if (selectedIds.length || selectedNames.length) {
+      const selected = await query(
+        `SELECT id, type FROM "TicketType" WHERE "eventId"::text=$1
+         AND (id::text=ANY($2::text[]) OR LOWER(TRIM(name))=ANY($3::text[]))`,
+        [String(eventId), selectedIds, selectedNames],
+      );
+      if (selected.rows.some((ticket) => ticket.type === 'reservation')) {
+        return res.status(400).json({ error: 'Reservations are not sold as tickets. Contact the organizer to reserve.' });
+      }
+    }
     const saleEndRef =
       (eventRow.isRecurring && eventRow.recurrenceUntil) ||
       eventRow.endDate ||

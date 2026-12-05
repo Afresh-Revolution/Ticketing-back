@@ -496,7 +496,7 @@ export async function listAdminEvents(req, res) {
     let rows = [];
     if (superAdmin) {
       const r = await query(
-        `SELECT e.id, e.title, e.date, e.location, e.venue, e."imageUrl", e."isTrending", e.price, e."createdBy", e.category, e."startTime", e."isPublished"
+        `SELECT e.id, e.title, e.date, e.location, e.venue, e."imageUrl", e."isTrending", e.price, e."createdBy", e.category, e."startTime", e."isPublished", e."listingStatus"
          FROM "Event" e
          ORDER BY e.date DESC NULLS LAST`
       ).catch((err) => {
@@ -506,7 +506,7 @@ export async function listAdminEvents(req, res) {
       rows = r.rows || [];
     } else {
       const r = await query(
-        `SELECT e.id, e.title, e.date, e.location, e.venue, e."imageUrl", e."isTrending", e.price, e."createdBy", e.category, e."startTime", e."isPublished"
+        `SELECT e.id, e.title, e.date, e.location, e.venue, e."imageUrl", e."isTrending", e.price, e."createdBy", e.category, e."startTime", e."isPublished", e."listingStatus"
          FROM "Event" e
          WHERE (e."createdBy"::text = $1) OR (e."createdBy" IS NULL AND $1 = '0')
          ORDER BY e.date DESC NULLS LAST`,
@@ -563,6 +563,7 @@ export async function listAdminEvents(req, res) {
       location: row.location || row.venue,
       isPublished: row.isPublished !== false,
       isTrending: row.isTrending ?? false,
+      listingStatus: row.listingStatus || 'published',
       price: row.price ?? 0,
       createdBy: row.createdBy,
       createdByName: row.createdBy == null ? 'Super Admin' : (names[String(row.createdBy)] ?? null),
@@ -596,6 +597,7 @@ export async function getAdminEvent(req, res) {
       organizer: row.organizer,
       isPublished: row.isPublished,
       isTrending: row.isTrending,
+      listingStatus: row.listingStatus || 'published',
     });
   } catch (err) {
     console.error('getAdminEvent', err);
@@ -616,7 +618,6 @@ export async function patchAdminEvent(req, res) {
       [eventId]
     );
     if (!check.rows?.length) return res.status(404).json({ error: 'Event not found' });
-
     const result = await query(
       `UPDATE "Event"
        SET "title" = COALESCE($1, "title"),
@@ -678,7 +679,7 @@ export async function patchAdminEvent(req, res) {
     return res.json({ message: 'Updated' });
   } catch (err) {
     console.error('patchAdminEvent', err);
-    return res.status(500).json({ error: err.message || 'Failed to update event' });
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to update event' });
   }
 }
 
@@ -706,6 +707,25 @@ export async function patchEventVisibility(req, res) {
   } catch (err) {
     console.error('patchEventVisibility', err);
     return res.status(500).json({ error: 'Failed to update visibility' });
+  }
+}
+
+export async function patchEventPostponed(req, res) {
+  try {
+    const eventId = String(req.params.eventId || '');
+    if (typeof req.body?.postponed !== 'boolean') return res.status(400).json({ error: 'postponed must be true or false' });
+    const userId = String(getUserId(req) ?? '');
+    const check = isSuperAdmin(req)
+      ? await query('SELECT id,"listingStatus" FROM "Event" WHERE id::text=$1', [eventId])
+      : await query('SELECT id,"listingStatus" FROM "Event" WHERE id::text=$1 AND ("createdBy"::text=$2 OR ("createdBy" IS NULL AND $2=\'0\'))', [eventId,userId]);
+    if (!check.rows?.length) return res.status(404).json({ error: 'Event not found' });
+    if (check.rows[0].listingStatus === 'cancelled') return res.status(409).json({ error: 'Cancelled events cannot be postponed or resumed.' });
+    const status = req.body.postponed ? 'postponed' : 'published';
+    await query('UPDATE "Event" SET "listingStatus"=$1,"updatedAt"=NOW() WHERE id::text=$2',[status,eventId]);
+    return res.json({ ok: true, listingStatus: status });
+  } catch (err) {
+    console.error('patchEventPostponed', err);
+    return res.status(500).json({ error: 'Could not update event status' });
   }
 }
 

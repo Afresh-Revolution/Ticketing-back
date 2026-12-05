@@ -30,6 +30,7 @@ router.post('/', authMiddleware, eventController.create);
 router.patch('/:id', authMiddleware, eventController.update);
 router.put('/:id', authMiddleware, eventController.update);
 router.patch('/:id/trending', authMiddleware, eventController.toggleTrending);
+router.patch('/:id/postponed', authMiddleware, eventController.setPostponed);
 router.delete('/:id', authMiddleware, eventController.remove);
 
 export default router;

@@ -89,7 +89,7 @@ export async function recordSuccess(attempt, tx) {
     await query('UPDATE "Order" SET processing_fee_paid_minor=processing_fee_paid_minor+$2 WHERE id=$1',[order.id,Number(current.processing_fee_minor||0)]);
     const event=(await query('SELECT "isPublished","listingStatus" FROM "Event" WHERE id=$1',[order.eventId])).rows[0];
     let reason = order.status === 'paid' || credited > minorUnits(order.totalAmount) ? 'excess_payment' : null;
-    if(!event?.isPublished||event.listingStatus==='cancelled')reason='event_unavailable';
+    if(!event?.isPublished||['cancelled','postponed'].includes(event.listingStatus))reason='event_unavailable';
     if (['cancelled','refunded','refund_review','disputed'].includes(order.status)) reason = 'payment_after_closure';
     if (order.payment_plan === 'installments' && order.payment_deadline && new Date(order.payment_deadline) <= new Date()) reason = 'installment_deadline_missed';
     if (!reason) {
@@ -122,7 +122,7 @@ export async function initialize(req,res) {
       if (!['pending','partially_paid'].includes(fresh.status)) throw fail('This order cannot accept payments');
       if (fresh.payment_plan === 'installments' && new Date(fresh.payment_deadline) <= new Date()) throw fail('The payment deadline has passed');
       const event=(await query('SELECT "isPublished","listingStatus" FROM "Event" WHERE id=$1',[fresh.eventId])).rows[0];
-      if(!event?.isPublished||['cancelled','draft'].includes(event.listingStatus))throw fail('This event is not on sale');
+      if(!event?.isPublished||['cancelled','draft','postponed'].includes(event.listingStatus))throw fail('This event is not on sale');
       await assertCapacity(fresh);
       if(fresh.status==='pending')await query(`UPDATE "Order" SET hold_expires_at=now()+interval '30 minutes' WHERE id=$1`,[fresh.id]);
       const amount = installmentAmount(minorUnits(fresh.totalAmount),Number(fresh.paid_minor),fresh.payment_plan === 'installments' ? Number(req.body.percent || 10) : 100);

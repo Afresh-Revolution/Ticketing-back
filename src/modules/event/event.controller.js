@@ -11,6 +11,7 @@ import {
   deleteMediaUrlsFromCloudinary,
 } from '../../shared/services/cloudinary.service.js';
 import * as merchModel from '../merch/merch.model.js';
+import { queueTrendingEventPush } from '../../shared/services/push.service.js';
 
 /** Stable numeric id for external systems (e.g. JOSCITY) from our UUID. */
 function toStableNumericId(id) {
@@ -291,8 +292,28 @@ export async function toggleTrending(req, res, next) {
     const updated = await eventModel.update(req.params.id, {
       isTrending: requested,
     });
+
+    if (requested) {
+      // Idempotent enqueue repairs a prior transient queue failure if the
+      // event flag was saved but the request had to be retried.
+      await queueTrendingEventPush(String(req.params.id), event.title);
+    }
     
     res.json(updated);
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function setPostponed(req, res, next) {
+  try {
+    const event = await eventModel.findById(req.params.id);
+    if (!event) return res.status(404).json({ error: 'Event not found' });
+    if (!canModifyEvent(event, req.user.id)) return res.status(403).json({ error: 'You can only update events you created' });
+    if (typeof req.body?.postponed !== 'boolean') return res.status(400).json({ error: 'postponed must be true or false' });
+    if (event.listingStatus === 'cancelled') return res.status(409).json({ error: 'Cancelled events cannot be postponed or resumed.' });
+    await query('UPDATE "Event" SET "listingStatus" = $1, "updatedAt" = NOW() WHERE id::text = $2', [req.body.postponed ? 'postponed' : 'published', String(req.params.id)]);
+    return res.json({ ok: true, listingStatus: req.body.postponed ? 'postponed' : 'published' });
   } catch (e) {
     next(e);
   }

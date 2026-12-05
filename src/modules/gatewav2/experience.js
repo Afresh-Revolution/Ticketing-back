@@ -74,10 +74,8 @@ async function notifyPlanMembers(planId, exceptUserId, payload) {
     `SELECT u.email
      FROM "PlanMember" m
      JOIN "User" u ON u.id::text = m."userId"::text
-     LEFT JOIN "NotificationPreference" p ON p."userId"::text = m."userId"::text
      WHERE m."planId" = $1
-       AND m."userId"::text <> $2
-       AND COALESCE(p.reminders, TRUE) = TRUE`,
+       AND m."userId"::text <> $2`,
     [planId, String(exceptUserId)],
   );
   for (const member of members.rows || []) {
