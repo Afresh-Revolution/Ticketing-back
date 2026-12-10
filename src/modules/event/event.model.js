@@ -241,13 +241,17 @@ async function syncLowestPrice(eventId) {
 
 function mapTicketRow(t) {
   const quantity = Number(t.quantity) || 0;
+  const sold = Number(t.sold) || 0;
+  const remaining = Math.max(0, quantity - sold);
   return {
     id: t.id,
     name: t.name,
     description: t.description,
     price: t.price,
     quantity: t.quantity,
-    soldOut: quantity === 0,
+    sold,
+    remaining,
+    soldOut: remaining === 0,
     type: resolveTicketType(t),
     deliveryMode: t.deliveryMode || 'in_person',
     contactEmail: t.contactEmail ?? null,
@@ -414,6 +418,7 @@ export const eventModel = {
     event.tickets = ticketTypeRows.map(t => ({
       ...mapTicketRow({
         ...t,
+        sold: (soldByTicketId[t.id] || 0) + (walkInSoldByName[normalizeTicketTypeKey(t.name)] || 0),
         discountTiers: discountsByTicketId[String(t.id)] || [],
       }),
       type: resolveTicketType(t),

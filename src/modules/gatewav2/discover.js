@@ -141,6 +141,7 @@ export async function eventsByIds(ids) {
     `SELECT e.*,
         COALESCE((
           SELECT MIN(tt.price)::int FROM "TicketType" tt WHERE tt."eventId"::text = e.id::text
+         AND tt.quantity > 0
          AND (tt.sales_from IS NULL OR tt.sales_from<=now()) AND (tt.sales_until IS NULL OR tt.sales_until>now())
          AND tt.quantity > COALESCE((SELECT SUM(ix.quantity) FROM "OrderItem" ix JOIN "Order" ox ON ox.id=ix."orderId"
            WHERE ix."ticketTypeId"=tt.id AND (ox.status IN ('paid','completed','success') OR
@@ -175,6 +176,7 @@ export async function searchEvents(params) {
        e.*,e.date::text AS date,e."endDate"::text AS "endDate",
        COALESCE((
          SELECT MIN(tt.price)::int FROM "TicketType" tt WHERE tt."eventId"::text = e.id::text
+         AND tt.quantity > 0
          AND (tt.sales_from IS NULL OR tt.sales_from<=now()) AND (tt.sales_until IS NULL OR tt.sales_until>now())
          AND tt.quantity >= ${partyQuantity} + COALESCE((SELECT SUM(ix.quantity) FROM "OrderItem" ix JOIN "Order" ox ON ox.id=ix."orderId"
            WHERE ix."ticketTypeId"=tt.id AND (ox.status IN ('paid','completed','success') OR
