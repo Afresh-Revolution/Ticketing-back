@@ -240,14 +240,14 @@ async function syncLowestPrice(eventId) {
 }
 
 function mapTicketRow(t) {
-  const price = Number(t.price) || 0;
+  const quantity = Number(t.quantity) || 0;
   return {
     id: t.id,
     name: t.name,
     description: t.description,
     price: t.price,
-    quantity: price === 0 ? 0 : t.quantity,
-    soldOut: price === 0,
+    quantity: t.quantity,
+    soldOut: quantity === 0,
     type: resolveTicketType(t),
     deliveryMode: t.deliveryMode || 'in_person',
     contactEmail: t.contactEmail ?? null,
