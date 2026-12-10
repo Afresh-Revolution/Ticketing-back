@@ -46,7 +46,8 @@ function availabilityOf(row) {
   if (row.startingPrice === null) return 'sold_out';
   if (status === 'cancelled') return 'cancelled';
   if (!row.isPublished && status !== 'cancelled') return 'unpublished';
-  if (capacity > 0 && sold >= capacity) return 'sold_out';
+  // A zero-capacity event has no inventory. Do not treat zero as unlimited.
+  if (capacity <= 0 || sold >= capacity) return 'sold_out';
   if (capacity > 0 && capacity - sold <= Math.max(3, Math.round(capacity * 0.1))) return 'limited';
   return 'available';
 }
