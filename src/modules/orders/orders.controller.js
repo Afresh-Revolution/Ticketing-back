@@ -185,6 +185,9 @@ async function calculateOrderItems(eventId, items) {
     if((ticket.sales_from&&new Date(ticket.sales_from)>new Date())||(ticket.sales_until&&new Date(ticket.sales_until)<=new Date()))throw Object.assign(new Error('This ticket tier is not currently on sale'),{statusCode:409});
     const ticketTypeId = String(ticket.id);
     const quantity = requestedByTicketId.get(ticketTypeId);
+    if (Number(ticket.price) === 0) {
+      throw Object.assign(new Error('This ticket is sold out'), { statusCode: 409 });
+    }
     const available = Math.max(0, Number(ticket.quantity) - Number(ticket.sold));
     if (quantity > available) {
       throw Object.assign(
